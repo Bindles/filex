@@ -41,6 +41,10 @@ a:hover {
   margin-inline: auto;
 }
 
+body.landing .wrap {
+  width: min(60rem, calc(100% - 3rem));
+}
+
 header.nav {
   border-bottom: 1px solid var(--line);
 }
