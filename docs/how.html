@@ -26,6 +26,7 @@
     <p class="eyebrow">How it works</p>
     <h1>The disk already remembers. Filex listens.</h1>
     <p class="lede">Six parts, one promise: nothing goes missing without a line in the ledger and a question on screen.</p>
+    <p class="note">This page describes the design. The <a href="index.html">home page</a> lists what ships today.</p>
 
     <h2>1. It reads the change journal</h2>
     <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
@@ -38,11 +39,11 @@
 
     <h2>3. It keeps the old bytes, once</h2>
     <p>A journal record arrives after the new bytes are on disk. The old ones are already gone. So Filex takes a checkpoint: on a file&rsquo;s first write of the day, it copies the current bytes.</p>
-    <p>Copies are stored once per content hash, so ten copies of one file cost one. The budget is 2% of the volume, capped at 20 GB, oldest first. When there is no copy, the ledger line says so.</p>
+    <p>Copies are stored once per content hash, so ten copies of one file cost one. The design budget is 2% of the volume, capped at 20 GB. v0.1 keeps the cap. Oldest copies go first. When there is no copy, the ledger line says so.</p>
 
     <h2>4. It ranks what is alive</h2>
     <p>One number from 0 to 1 decides order. Recency has a 14-day half-life. Ten opens in 30 days counts as regular use, and more do not count. A project with an open session never falls below 0.6.</p>
-    <p>The score is stored, not computed on every draw. The top 500 rows are rewritten once an hour.</p>
+    <p>The score is stored, not computed on every draw.</p>
 
     <h2>5. It asks about what went quiet</h2>
     <p>A thing goes quiet after 21 days without an open, if it was opened twice before, and if its project is quiet too. Then it joins the Wake queue.</p>

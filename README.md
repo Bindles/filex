@@ -4,7 +4,7 @@
 
 Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
 
-[Website](https://bindles.github.io/filex/) · [How it works](docs/how.html) · [Why](docs/why.html) · [Build log](docs/blog/first-week.html)
+[Website](https://bindles.github.io/filex/) · [How it works](https://bindles.github.io/filex/how.html) · [Why](https://bindles.github.io/filex/why.html) · [Build log](https://bindles.github.io/filex/blog/first-week.html)
 
 ## The promise
 
@@ -24,12 +24,12 @@ Filex is an early build. This table is the truth, not the roadmap.
 | GPUI window | one screen, reads the index, 199 ms cold start |
 | Speed guard `filex-bench` | works: 100,000 file corpus, gate green |
 | Live watcher: journal into the index | next |
-| Tray, hotkey, Pause and Resume | next |
+| Tray, hotkey, one-click Pause and Resume | next |
 | Five of the six screens | next |
 
 ## The numbers
 
-Measured on one Windows 11 PC, release build. Budgets live in [`bench/budgets.toml`](bench/budgets.toml); the log is [`PERF.md`](PERF.md).
+Measured on one Windows 11 PC on 14 December 2026, release build. This table is a snapshot. The log is [`PERF.md`](PERF.md); the only budgets are in [`bench/budgets.toml`](bench/budgets.toml).
 
 | Measure | Value |
 |---|---|
@@ -65,7 +65,7 @@ cargo build --release
 - **Your files stay where they are.** Filex never moves, renames or deletes on its own. Every write needs a click.
 - **The index is local.** SQLite in `%LOCALAPPDATA%\Filex`. No account, no network call, no telemetry.
 - **No private copy of your drive.** Old bytes are kept only as undo points, inside a disk budget.
-- **It says what it cannot do.** See [what Filex can never do](DESIGN.md#11-what-fillex-can-never-do).
+- **It says what it cannot do.** See [what Filex can never do](DESIGN.md#11-what-filex-can-never-do).
 
 ## Docs
 
@@ -73,7 +73,7 @@ cargo build --release
 - [`ROADMAP.md`](ROADMAP.md): 26 weeks, six gates.
 - [`PERF.md`](PERF.md): the numbers, week by week.
 - [`bench/budgets.toml`](bench/budgets.toml): the only copy of every budget.
-- [`docs/`](docs/index.html): the website, the how and why pages, the build log.
+- [`docs/`](docs/index.html): the source of the [live site](https://bindles.github.io/filex/), with the how and why pages and the build log.
 
 ## License
 

@@ -41,12 +41,12 @@
 
     <h2>Native, not a page</h2>
     <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 9.16 MB on disk, 60 MB open, 199 ms cold start.</p>
-    <p>There is no second process and no second engine. When the window closes, almost all of that memory goes back.</p>
+    <p>There is no second process and no second engine. The W4 test measures how much of that memory goes back when the window closes.</p>
 
     <h2>How it compares</h2>
     <table>
       <thead>
-        <tr><th></th><th>Cloud workspace</th><th>File manager</th><th>Filex</th></tr>
+        <tr><th scope="col">Property</th><th scope="col">Cloud workspace</th><th scope="col">File manager</th><th scope="col">Filex</th></tr>
       </thead>
       <tbody>
         <tr><td>Where your files live</td><td>Their servers</td><td>In place</td><td>In place</td></tr>
@@ -54,7 +54,7 @@
         <tr><td>Tells you what went quiet</td><td>No</td><td>No</td><td>Yes, five a week</td></tr>
         <tr><td>Changes files on its own</td><td>Syncs them</td><td>When you click</td><td>Never</td></tr>
         <tr><td>Calls home</td><td>Always</td><td>No</td><td>Never</td></tr>
-        <tr><td>Cost when idle</td><td>A browser tab</td><td>Nothing</td><td>Under 1% of one core</td></tr>
+        <tr><td>Cost when idle</td><td>A browser tab</td><td>Nothing</td><td>Target: under 1% of one core, W4</td></tr>
       </tbody>
     </table>
     <p class="note">The idle cost is a budget, not a claim. It is measured by the speed guard before it counts.</p>
