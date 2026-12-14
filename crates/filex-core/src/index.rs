@@ -1,0 +1,354 @@
+//! The scan: walks a root, upserts files, keeps identity, writes events.
+
+use crate::db::{self, now};
+use crate::fsid;
+use crate::{projects, snapshots};
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::Path;
+
+pub struct Report {
+    pub scanned: usize,
+    pub added: usize,
+    pub changed: usize,
+    pub moved: usize,
+    pub missing: usize,
+}
+
+/// Extensions whose text we put into the search index.
+const TEXT_EXT: &[&str] = &[
+    "md", "txt", "rs", "toml", "json", "js", "ts", "html", "css", "py", "sql", "yml", "yaml",
+    "sh", "ps1", "csv",
+];
+
+const BODY_LIMIT: u64 = 32 * 1024;
+
+fn skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules" | "target" | "dist" | ".git" | "AppData" | "$RECYCLE.BIN"
+            | "System Volume Information"
+    )
+}
+
+fn hash_file(path: &Path, size: u64) -> Option<String> {
+    if size > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+fn read_body(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.by_ref().take(BODY_LIMIT).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).to_string())
+}
+
+/// The search table is keyed by file id, so one row is one file. A lookup by
+/// path would scan the whole table, which is far too slow at 100,000 files.
+fn index_fts(conn: &Connection, file_id: i64, path: &str, body: &str) -> Result<()> {
+    conn.execute("DELETE FROM files_fts WHERE rowid = ?1", params![file_id])?;
+    conn.execute(
+        "INSERT INTO files_fts(rowid, path, body) VALUES (?1, ?2, ?3)",
+        params![file_id, path, body],
+    )?;
+    Ok(())
+}
+
+fn add_event(
+    conn: &Connection,
+    ts: i64,
+    kind: &str,
+    source: &str,
+    file_id: Option<i64>,
+    project_id: Option<i64>,
+    path: &str,
+    from_path: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO events(ts, kind, source, file_id, project_id, path, from_path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![ts, kind, source, file_id, project_id, path, from_path],
+    )?;
+    Ok(())
+}
+
+/// One separator on Windows, so a scan of `C:/x` and a scan of `C:\x` are the
+/// same scan. Without this the path strings differ, and a scan reports every
+/// file as moved when only the slashes changed.
+fn plain(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        std::path::PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// Fills the search table again from the files themselves, in pages, so a big
+/// index costs no more memory. Runs only after a rebuilt search table.
+fn refill_search(conn: &Connection) -> Result<()> {
+    let mut last = 0i64;
+    loop {
+        let page: Vec<(i64, String, Option<String>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, ext FROM files WHERE missing = 0 AND id > ?1
+                 ORDER BY id LIMIT 1000",
+            )?;
+            let rows = stmt.query_map(params![last], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if page.is_empty() {
+            return Ok(());
+        }
+        for (id, path, ext) in page {
+            last = id;
+            if TEXT_EXT.contains(&ext.unwrap_or_default().as_str()) {
+                if let Some(body) = read_body(Path::new(&path)) {
+                    index_fts(conn, id, &path, &body)?;
+                }
+            }
+        }
+    }
+}
+
+/// Scans `root`, then writes the new state. Files are never changed on disk.
+pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) -> Result<Report> {
+    let plain_root = plain(root);
+    let root = plain_root.as_path();
+    projects::resolve(conn, root, 4)?;
+
+    let ts = now();
+    let mut report = Report {
+        scanned: 0,
+        added: 0,
+        changed: 0,
+        moved: 0,
+        missing: 0,
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let roots: Vec<(String, i64)> = {
+        let mut list: Vec<(String, i64)> = projects::all(conn)?
+            .into_iter()
+            .map(|p| (p.root.to_string_lossy().to_lowercase(), p.id))
+            .collect();
+        list.sort_by_key(|(r, _)| std::cmp::Reverse(r.len()));
+        list
+    };
+
+    let tx = conn.transaction()?;
+    // Set when the search table was rebuilt: every file needs its text again,
+    // wherever it lives, not just under this root. One pass, one time.
+    let refill = db::get_meta(&tx, "fts_dirty")?.as_deref() == Some("1");
+    if refill {
+        refill_search(&tx)?;
+    }
+
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(12)
+        .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !(e.file_type().is_dir()
+                    && e.file_name()
+                        .to_str()
+                        .map(|n| n.starts_with('.') || skip_dir(n))
+                        .unwrap_or(false))
+        })
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        let size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let path_str = path.to_string_lossy().to_string();
+        let lower = path_str.to_lowercase();
+        let project_id = roots
+            .iter()
+            .find(|(r, _)| lower.starts_with(r))
+            .map(|(_, id)| *id);
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let fid = fsid::file_id(path).unwrap_or_else(|| fsid::fallback_id(path));
+
+        report.scanned += 1;
+        seen.insert(path_str.clone());
+
+        let existing: Option<(i64, i64, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT id, size, mtime, hash FROM files WHERE path = ?1",
+                params![path_str],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+
+        if let Some((id, old_size, old_mtime, old_hash)) = existing {
+            if old_size == size && old_mtime == mtime {
+                tx.execute(
+                    "UPDATE files SET last_seen = ?1, missing = 0, fid = ?2 WHERE id = ?3",
+                    params![ts, fid, id],
+                )?;
+                continue;
+            }
+            let new_hash = hash_file(path, size as u64);
+            if new_hash.is_some() && new_hash == old_hash {
+                tx.execute(
+                    "UPDATE files SET mtime = ?1, last_seen = ?2, missing = 0 WHERE id = ?3",
+                    params![mtime, ts, id],
+                )?;
+                continue;
+            }
+            // A real change: keep a copy of the bytes as they are now.
+            snapshots::checkpoint(&tx, data_dir, id, path, size, "change")?;
+            tx.execute(
+                "UPDATE files SET size = ?1, mtime = ?2, hash = ?3, last_seen = ?4,
+                 missing = 0, ext = ?5, fid = ?6, project_id = ?7 WHERE id = ?8",
+                params![size, mtime, new_hash, ts, ext, fid, project_id, id],
+            )?;
+            if TEXT_EXT.contains(&ext.as_str()) {
+                if let Some(body) = read_body(path) {
+                    index_fts(&tx, id, &path_str, &body)?;
+                }
+            }
+            add_event(
+                &tx, ts, "write", "scan", Some(id), project_id, &path_str, None,
+            )?;
+            report.changed += 1;
+            continue;
+        }
+
+        // No row for this path. A known file number at a new path is a move.
+        let moved_from: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, path FROM files WHERE fid = ?1 LIMIT 1",
+                params![fid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((id, old_path)) = moved_from {
+            tx.execute(
+                "UPDATE files SET path = ?1, size = ?2, mtime = ?3, last_seen = ?4,
+                 missing = 0, ext = ?5, project_id = ?6 WHERE id = ?7",
+                params![path_str, size, mtime, ts, ext, project_id, id],
+            )?;
+            if TEXT_EXT.contains(&ext.as_str()) {
+                let body = read_body(path).unwrap_or_default();
+                index_fts(&tx, id, &path_str, &body)?;
+            }
+            add_event(
+                &tx,
+                ts,
+                "move",
+                "scan",
+                Some(id),
+                project_id,
+                &path_str,
+                Some(&old_path),
+            )?;
+            report.moved += 1;
+            continue;
+        }
+
+        let hash = hash_file(path, size as u64);
+        tx.execute(
+            "INSERT INTO files(fid, path, size, mtime, ext, hash, project_id,
+                               first_seen, last_seen, missing)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0)",
+            params![fid, path_str, size, mtime, ext, hash, project_id, ts],
+        )?;
+        let id = tx.last_insert_rowid();
+        if TEXT_EXT.contains(&ext.as_str()) {
+            if let Some(body) = read_body(path) {
+                index_fts(&tx, id, &path_str, &body)?;
+            }
+        }
+        add_event(
+            &tx, ts, "write", "scan", Some(id), project_id, &path_str, None,
+        )?;
+        report.added += 1;
+    }
+
+    // Anything under the root that the walk did not see has gone.
+    let root_str = root.to_string_lossy().to_lowercase();
+    let known: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT id, path FROM files WHERE missing = 0")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, path) in known {
+        if !path.to_lowercase().starts_with(&root_str) || seen.contains(&path) {
+            continue;
+        }
+        tx.execute("UPDATE files SET missing = 1 WHERE id = ?1", params![id])?;
+        add_event(&tx, ts, "missing", "scan", Some(id), None, &path, None)?;
+        report.missing += 1;
+    }
+
+    db::set_meta(&tx, "last_scan", &ts.to_string())?;
+    if refill {
+        db::set_meta(&tx, "fts_dirty", "0")?;
+    }
+    tx.commit()?;
+
+    snapshots::prune(conn, data_dir, budget)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline;
+
+    #[test]
+    fn the_search_row_follows_the_file_id() {
+        let conn = db::open_memory().unwrap();
+        conn.execute(
+            "INSERT INTO files(fid, path, size, mtime, first_seen, last_seen)
+             VALUES ('v:1', 'C:/a.md', 1, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+
+        index_fts(&conn, id, "C:/a.md", "alpha beta").unwrap();
+        assert_eq!(timeline::search(&conn, "alpha", 10).unwrap().len(), 1);
+
+        // The same file, new bytes: one row, not two.
+        index_fts(&conn, id, "C:/a.md", "gamma").unwrap();
+        assert_eq!(timeline::search(&conn, "alpha", 10).unwrap().len(), 0);
+        assert_eq!(timeline::search(&conn, "gamma", 10).unwrap().len(), 1);
+    }
+}

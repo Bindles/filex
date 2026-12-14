@@ -1,0 +1,156 @@
+//! Rank: one number from 0 to 1 decides order. The person never sees it.
+
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use std::collections::HashMap;
+
+const HALF_LIFE_DAYS: f64 = 14.0;
+const FREQUENCY_CAP: f64 = 10.0;
+const DAY: i64 = 86_400;
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub kind: String,
+    pub id: i64,
+    pub score: f64,
+}
+
+pub fn score(recency: f64, frequency: f64, pulse: f64) -> f64 {
+    (0.5 * recency + 0.3 * frequency + pulse).clamp(0.0, 1.0)
+}
+
+/// Recency: a 14 day half-life.
+pub fn recency(days_since: f64) -> f64 {
+    2f64.powf(-days_since.max(0.0) / HALF_LIFE_DAYS)
+}
+
+/// Frequency: ten opens in a month is "regular use", and more does not count.
+pub fn frequency(opens_30d: i64) -> f64 {
+    (opens_30d as f64 / FREQUENCY_CAP).clamp(0.0, 1.0)
+}
+
+fn upsert(conn: &Connection, kind: &str, id: i64, value: f64, ts: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(target_kind, target_id)
+         DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at",
+        params![kind, id, value, ts],
+    )?;
+    Ok(())
+}
+
+/// Rewrites the scores. Run once an hour, and after a scan.
+pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
+    let since_30 = ts - 30 * DAY;
+    let alive = ts - 3 * DAY;
+    let quiet = ts - 21 * DAY;
+
+    // Where each project stands: last event, and whether it is alive this week.
+    let mut project_pulse: HashMap<i64, bool> = HashMap::new();
+    let mut project_last: HashMap<i64, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT project_id, MAX(ts) FROM events WHERE project_id IS NOT NULL GROUP BY project_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (id, last) = row?;
+            project_pulse.insert(id, last >= alive);
+            project_last.insert(id, last);
+        }
+    }
+
+    let mut written = 0usize;
+    let files: Vec<(i64, Option<i64>, i64, i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.project_id, f.pinned,
+                    COALESCE(MAX(CASE WHEN e.kind IN ('open','write') THEN e.ts END), f.last_seen) AS last_touch,
+                    COALESCE(SUM(CASE WHEN e.kind = 'open' AND e.ts >= ?1 THEN 1 ELSE 0 END), 0) AS opens
+             FROM files f LEFT JOIN events e ON e.file_id = f.id
+             WHERE f.missing = 0
+             GROUP BY f.id",
+        )?;
+        let rows = stmt.query_map(params![since_30], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    for (id, project_id, pinned, last_touch, opens) in files {
+        let mut value = if pinned == 1 {
+            1.0
+        } else {
+            let days = (ts - last_touch) as f64 / DAY as f64;
+            let pulse = match project_id {
+                Some(pid) if project_pulse.get(&pid).copied().unwrap_or(false) => 0.2,
+                _ => 0.0,
+            };
+            score(recency(days), frequency(opens), pulse)
+        };
+        if value > 1.0 {
+            value = 1.0;
+        }
+        upsert(conn, "file", id, value, ts)?;
+        written += 1;
+    }
+
+    for (project_id, last) in &project_last {
+        let best: f64 = conn.query_row(
+            "SELECT COALESCE(MAX(score), 0) FROM rank
+             WHERE target_kind = 'file' AND target_id IN (SELECT id FROM files WHERE project_id = ?1)",
+            params![project_id],
+            |r| r.get(0),
+        )?;
+        let days = (ts - last) as f64 / DAY as f64;
+        let pulse = if *last >= alive { 0.2 } else { 0.0 };
+        let mut value = score(recency(days), best, pulse);
+        if *last >= quiet {
+            value = value.max(0.6); // an open session keeps a project up
+        }
+        value = value.max(best);
+        upsert(conn, "project", *project_id, value, ts)?;
+        written += 1;
+    }
+
+    Ok(written)
+}
+
+/// The Continue list: projects, highest first.
+pub fn top_projects(conn: &Connection, limit: usize) -> Result<Vec<Item>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.target_id, r.score FROM rank r
+         WHERE r.target_kind = 'project'
+         ORDER BY r.score DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit as i64], |r| {
+        Ok(Item {
+            kind: "project".into(),
+            id: r.get(0)?,
+            score: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub fn top_files(conn: &Connection, limit: usize) -> Result<Vec<Item>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.target_id, r.score FROM rank r
+         JOIN files f ON f.id = r.target_id
+         WHERE r.target_kind = 'file' AND f.missing = 0
+         ORDER BY r.score DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map(params![limit as i64], |r| {
+        Ok(Item {
+            kind: "file".into(),
+            id: r.get(0)?,
+            score: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Filex works</title>
+<meta name="description" content="How Filex uses the NTFS change journal, a local index, a ledger and checkpoint copies to make lost work impossible without moving your files.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="how.html">How</a>
+      <a href="why.html">Why</a>
+      <a href="blog/index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">How it works</p>
+    <h1>The disk already remembers. Filex listens.</h1>
+    <p class="lede">Six parts, one promise: nothing goes missing without a line in the ledger and a question on screen.</p>
+
+    <h2>1. It reads the change journal</h2>
+    <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
+    <p>A record carries a file number, not a path. Filex names a live file by opening it from its number. Windows hides names from a normal user, so Filex also keeps its own path cache. That cache is how a deleted file still has a name on screen.</p>
+    <p class="note">Measured: 375,814 records in 13 ms, 28.5M records a second. The journal is why Filex does not walk your disk to find out what changed.</p>
+
+    <h2>2. It keeps a ledger</h2>
+    <p>Every delete, move, rename and overwrite writes a line: what happened, when, to which file, at which path, from which tool. The Undo button reads the last line, not your memory.</p>
+    <p>The journal can wrap. If it does, Filex says so and falls back to modified times and a full check. A gap is never silent.</p>
+
+    <h2>3. It keeps the old bytes, once</h2>
+    <p>A journal record arrives after the new bytes are on disk. The old ones are already gone. So Filex takes a checkpoint: on a file&rsquo;s first write of the day, it copies the current bytes.</p>
+    <p>Copies are stored once per content hash, so ten copies of one file cost one. The budget is 2% of the volume, capped at 20 GB, oldest first. When there is no copy, the ledger line says so.</p>
+
+    <h2>4. It ranks what is alive</h2>
+    <p>One number from 0 to 1 decides order. Recency has a 14-day half-life. Ten opens in 30 days counts as regular use, and more do not count. A project with an open session never falls below 0.6.</p>
+    <p>The score is stored, not computed on every draw. The top 500 rows are rewritten once an hour.</p>
+
+    <h2>5. It asks about what went quiet</h2>
+    <p>A thing goes quiet after 21 days without an open, if it was opened twice before, and if its project is quiet too. Then it joins the Wake queue.</p>
+    <p>Five cards a week. Keep, snooze, let go. A third snooze becomes an automatic let go. The system does not nag.</p>
+
+    <h2>6. It stays light</h2>
+    <ul>
+      <li>One process. The window is drawn with GPUI, not a browser engine.</li>
+      <li>Rows go from SQLite to the screen without a serialise step.</li>
+      <li>The index is read before the window opens. A frame does no disk work.</li>
+      <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
+    </ul>
+
+    <h2>Run it today</h2>
+    <pre><code>cargo build --release
+./target/release/filexd.exe scan "C:\Users\you\Projects"
+./target/release/filexd.exe journal --tail 20
+./target/release/Filex.exe</code></pre>
+
+    <h2>What it cannot do</h2>
+    <ul>
+      <li><strong>A dead disk.</strong> No tool brings that back.</li>
+      <li><strong>Cloud placeholders.</strong> A file with no local bytes can be listed, not copied.</li>
+      <li><strong>Your hands.</strong> Resume opens the same files. It cannot restore an unsaved buffer.</li>
+      <li><strong>A hidden window.</strong> An open in a background window may not count as an open.</li>
+    </ul>
+    <p>The full spec, including the data model and the limits, is in <a href="https://github.com/Bindles/filex/blob/main/DESIGN.md">DESIGN.md</a>.</p>
+
+    <p><a class="button" href="why.html">Why local-first</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

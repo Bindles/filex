@@ -1,0 +1,72 @@
+# Filex speed and weight budgets.
+#
+# This file is the ONLY place these numbers live.
+# DESIGN.md points here. ROADMAP.md points here. PERF.md logs against here.
+# Why each number exists: ROADMAP.md section 2.
+#
+# Rules:
+#   R1  a change may not make a number worse by more than 10%
+#   R2  a budget may change only with a paragraph in PERF.md saying why
+#   R3  any number that looks too good is measured twice, by two methods
+
+[meta]
+updated = "2026-12-14"
+machine = "this PC, Windows, rustc 1.100.1"
+profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
+state = "cold start, binary, memory, journal read, scan and search measured; the rest are targets until their week lands"
+
+[start]
+# measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
+cold_to_first_frame_ms = 300
+# not built yet: the hotkey path with the process already warm (W4-W5)
+warm_open_to_last_screen_ms = 100
+warm_open_to_first_frame_ms = 40
+
+[search]
+# 100,000 files, FTS5, 500 queries. Measured 2026-12-14: p50 8.8 ms, p95 13.6 ms.
+# The engine query is measured now; keyset paging and the UI arrive in W6.
+p50_ms = 15
+p95_ms = 50
+# The average number of results for a 50-hit request. A search that finds
+# nothing is fast and useless, so the gate checks this too.
+hits_per_query = 40
+
+[timeline]
+# one page of rows, 100,000 events. Not built yet (W7).
+page_ms = 8
+scroll_fps = 60
+
+[scan]
+# A full walk of 100,000 files with an empty index. Measured 2026-12-14: 12.5 to 14.8 s.
+# "Cold" means an empty index; the page cache is warm because the corpus was just made.
+# This is the plain walk. The MFT fast path is W12 and must beat this number.
+files = 100000
+seconds = 180
+
+[watch]
+# a file changes on disk to a ledger line, journal path. Not built yet (W2).
+change_to_ledger_ms = 100
+# events that may be dropped during a 4,000 file copy. Always zero.
+lost_events = 0
+
+[journal]
+# W1: read and parse the whole change journal in one pass, 1 MiB buffer, no allocation
+# per record. Measured 2026-12-14: 28.2M to 28.9M records/s on a warm page cache.
+# The floor is low on purpose: a cold disk is slower, and R1 only needs to catch a regression.
+read_records_per_s = 1000000
+
+[memory]
+# with a window open, measured 60.5 MB on W0.
+window_mb = 90
+# tray only, no window. One number, not two. 12 MB is a stretch goal, not a budget.
+# W4 spiked whether the renderer can be released; if it cannot, this stays 35.
+tray_mb = 35
+
+[cpu]
+# 60 second average, tray only, no changes happening.
+idle_percent = 0.1
+# during another app's 4,000 file copy. The watcher must not slow their work.
+during_copy_percent = 1.0
+
+[build]
+binary_mb = 12

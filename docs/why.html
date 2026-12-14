@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why Filex — local-first, fast, honest</title>
+<meta name="description" content="Why Filex keeps your files in place, why frequency sorting loses work, and why speed is part of the promise.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="how.html">How</a>
+      <a href="why.html">Why</a>
+      <a href="blog/index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Why</p>
+    <h1>Your files are already yours. Nobody needs a copy.</h1>
+    <p class="lede">Most tools that promise to organise your work ask you to move it into their store. Filex does the opposite.</p>
+
+    <h2>The cost of a cloud workspace</h2>
+    <p>A cloud workspace asks for every file, every keystroke and a monthly fee. It puts your work on someone else&rsquo;s disk. When the account lapses or the company changes terms, the work is still there, but the door is not.</p>
+    <p>Filex reads what Windows already records. It writes one thing: its own index in <code>%LOCALAPPDATA%\Filex</code>. Delete that folder and your work is untouched.</p>
+
+    <h2>Frequency sorting loses work</h2>
+    <p>Open a thing often and it rises. Leave it alone and it sinks. That is how files get lost: the list confirms what you already remember, and the things you forgot fall to the bottom forever.</p>
+    <p>So Filex has two halves. <strong>Rank</strong> puts the work you are doing now at the top. <strong>Wake</strong> finds the work that went quiet and asks you about it. Rank alone is a to-do list. Rank plus Wake is memory.</p>
+
+    <h2>Speed is part of the promise</h2>
+    <p>A tool that pauses is a tool you stop opening. A tool you stop opening cannot warn you about anything. So speed is not a feature here; it is the price of being trusted.</p>
+    <p>Every number has a budget in one file. A change that makes a number worse by more than 10% fails the gate. A budget can change only with a written reason.</p>
+
+    <h2>Native, not a page</h2>
+    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 9.16 MB on disk, 60 MB open, 199 ms cold start.</p>
+    <p>There is no second process and no second engine. When the window closes, almost all of that memory goes back.</p>
+
+    <h2>How it compares</h2>
+    <table>
+      <thead>
+        <tr><th></th><th>Cloud workspace</th><th>File manager</th><th>Filex</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Where your files live</td><td>Their servers</td><td>In place</td><td>In place</td></tr>
+        <tr><td>What it needs from you</td><td>An account</td><td>Nothing</td><td>Nothing</td></tr>
+        <tr><td>Tells you what went quiet</td><td>No</td><td>No</td><td>Yes, five a week</td></tr>
+        <tr><td>Changes files on its own</td><td>Syncs them</td><td>When you click</td><td>Never</td></tr>
+        <tr><td>Calls home</td><td>Always</td><td>No</td><td>Never</td></tr>
+        <tr><td>Cost when idle</td><td>A browser tab</td><td>Nothing</td><td>Under 1% of one core</td></tr>
+      </tbody>
+    </table>
+    <p class="note">The idle cost is a budget, not a claim. It is measured by the speed guard before it counts.</p>
+
+    <h2>What Filex will not build</h2>
+    <ul>
+      <li><strong>An account.</strong> There is nothing to sign in to.</li>
+      <li><strong>A private copy of your drive.</strong> Only undo points, inside a disk budget.</li>
+      <li><strong>A second process for search.</strong> It costs more than it saves.</li>
+      <li><strong>Telemetry.</strong> No counters, no beacons, no update ping.</li>
+    </ul>
+
+    <p><a class="button" href="how.html">See how it works</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

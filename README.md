@@ -1,0 +1,80 @@
+# Filex
+
+**You cannot lose work silently.**
+
+Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
+
+[Website](https://bindles.github.io/filex/) · [How it works](docs/how.html) · [Why](docs/why.html) · [Build log](docs/blog/first-week.html)
+
+## The promise
+
+A disk can die. A person can delete a folder on purpose. Filex does not pretend otherwise.
+
+The promise is smaller and true: **if a thing goes away, Filex tells you, keeps a copy where it can, and asks you what to do. Nothing disappears in silence.**
+
+## What works today
+
+Filex is an early build. This table is the truth, not the roadmap.
+
+| Part | State |
+|---|---|
+| Index, file identity, projects, sessions, rank, Wake queue, ledger | works |
+| NTFS change journal reader | works: 28.5M records/s, no admin needed |
+| CLI `filexd` (19 commands) | works |
+| GPUI window | one screen, reads the index, 199 ms cold start |
+| Speed guard `filex-bench` | works: 100,000 file corpus, gate green |
+| Live watcher: journal into the index | next |
+| Tray, hotkey, Pause and Resume | next |
+| Five of the six screens | next |
+
+## The numbers
+
+Measured on one Windows 11 PC, release build. Budgets live in [`bench/budgets.toml`](bench/budgets.toml); the log is [`PERF.md`](PERF.md).
+
+| Measure | Value |
+|---|---|
+| Scan 100,000 files, empty index | 12.8 s |
+| Search p95, 100,000 files | 13.3 ms |
+| Change journal read | 28.5M records/s |
+| App on disk | 9.16 MB |
+| Window memory | 60 MB |
+| Cold start | 199 ms |
+
+## Build and run
+
+Rust 1.100 is pinned in `rust-toolchain.toml`.
+
+```bash
+cargo build --release
+./target/release/filexd.exe scan "C:\Users\you\Projects"
+./target/release/Filex.exe
+```
+
+`Filex.exe` reads `%LOCALAPPDATA%\Filex\filex.db` unless `FILEX_DB` points elsewhere.
+
+### The speed guard
+
+```bash
+cargo build --release
+./target/release/filex-bench.exe make      # 100,000 files, once
+./target/release/filex-bench.exe gate      # exit 1 if a budget is missed
+```
+
+## Rules
+
+- **Your files stay where they are.** Filex never moves, renames or deletes on its own. Every write needs a click.
+- **The index is local.** SQLite in `%LOCALAPPDATA%\Filex`. No account, no network call, no telemetry.
+- **No private copy of your drive.** Old bytes are kept only as undo points, inside a disk budget.
+- **It says what it cannot do.** See [what Filex can never do](DESIGN.md#11-what-fillex-can-never-do).
+
+## Docs
+
+- [`DESIGN.md`](DESIGN.md): the spec, the promise and the limits.
+- [`ROADMAP.md`](ROADMAP.md): 26 weeks, six gates.
+- [`PERF.md`](PERF.md): the numbers, week by week.
+- [`bench/budgets.toml`](bench/budgets.toml): the only copy of every budget.
+- [`docs/`](docs/index.html): the website, the how and why pages, the build log.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

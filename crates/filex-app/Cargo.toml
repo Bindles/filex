@@ -1,0 +1,18 @@
+[package]
+name = "filex-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Filex window"
+
+[[bin]]
+name = "Filex"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+filex-core = { path = "../filex-core" }
+gpui.workspace = true
+gpui_platform.workspace = true

@@ -1,0 +1,113 @@
+# Filex — perf log
+
+One line a week. This file is the memory of the speed guard (`ROADMAP.md` §2).
+A number that is not here was not measured.
+
+Budgets live in `bench/budgets.toml`. That file is the only copy. Why each number exists: `ROADMAP.md` §2.1.
+
+## The log
+
+| Week | Date | Cold start | Window open | Tray only | Search p95 | Scan 100k | `Filex.exe` | Notes |
+|---|---|---|---|---|---|---|---|---|
+| W0 | 2026-12-14 | 199 ms (3 runs) | 60.5 MB (18 rows) / 61 MB (100k rows) | not built | not built | not built | 9.16 MB | release, LTO fat, 1 CGU, panic=abort, strip |
+| W1 | 2026-12-14 | — (no UI change) | — | not built | 13.3 ms p95 | 12.8 s cold / 3.2 s warm | 9.16 MB | journal 28.5M records/s; `filex-bench` built early; gate 7 of 7 |
+| W2 | — | — | — | — | — | — | — | |
+| W3 | — | — | — | — | — | — | — | |
+| W4 | — | — | — | — | — | — | — | gate 1 |
+| W5 | — | — | — | — | — | — | — | |
+| W6 | — | — | — | — | — | — | — | |
+| W7 | — | — | — | — | — | — | — | |
+| W8 | — | — | — | — | — | — | — | gate 2 |
+| W9 | — | — | — | — | — | — | — | |
+| W10 | — | — | — | — | — | — | — | |
+| W11 | — | — | — | — | — | — | — | |
+| W12 | — | — | — | — | — | — | — | gate 3 |
+| W13 | — | — | — | — | — | — | — | |
+| W14 | — | — | — | — | — | — | — | |
+| W15 | — | — | — | — | — | — | — | |
+| W16 | — | — | — | — | — | — | — | gate 4 |
+| W17 | — | — | — | — | — | — | — | |
+| W18 | — | — | — | — | — | — | — | |
+| W19 | — | — | — | — | — | — | — | |
+| W20 | — | — | — | — | — | — | — | gate 5 |
+| W21 | — | — | — | — | — | — | — | |
+| W22 | — | — | — | — | — | — | — | |
+| W23 | — | — | — | — | — | — | — | |
+| W24 | — | — | — | — | — | — | — | |
+| W25 | — | — | — | — | — | — | — | |
+| W26 | — | — | — | — | — | — | — | gate 6, 1.0 |
+
+## W0 detail — 14 December 2026
+
+Machine: this PC, Windows, rustc 1.100.1, release profile with full LTO.
+
+| Measure | Value | How |
+|---|---|---|
+| `Filex.exe` on disk | 9.16 MB | `ls -l` |
+| `filexd.exe` on disk | 2.09 MB | `ls -l` |
+| Process start to window open | 197 / 199 / 203 ms, median 199 | app counter, printed, three quiet runs |
+| Process start to first frame | 199 ms median | same runs |
+| Database read before the window | 2 ms | app counter, printed |
+| Memory, window open, 18 rows | 60.5 MB working set / 68 MB private | `Get-Process` |
+| Memory, window open, 100,000 rows (probe) | 61 MB working set | `Get-Process` |
+| Tray only | not built | — |
+| Search, 100k files | not built | — |
+| Full scan, 100k files | not built (18 files scanned in under 1 s) | — |
+
+The spread is real. Earlier runs measured 211 and 214 ms, and an audit run under load measured 284 ms. Three runs on a quiet machine give a median of 199 ms. Budget: 300 ms. That is the honest shape of this number, and why R3 exists.
+
+Two facts from W0:
+
+1. Row count does not move memory. 18 rows and 100,000 rows are the same 60 MB. The floor is the GPU renderer and the font atlas.
+2. So the tray budget (35 MB, in `budgets.toml`) rests on releasing the renderer when the window closes. That is W4 work, and it is the first number in gate 1.
+
+## W1 detail — 14 December 2026
+
+Machine: this PC, Windows 11 26H2 (build 26300), release build. Volume `C:`, a 32 MB journal.
+
+| Measure | Value | How |
+|---|---|---|
+| Whole journal read and parsed | 375,814 records, 28.7 MB, 13 ms | `filexd journal --all`, three runs |
+| Journal read rate | 28.9M / 28.2M / 28.5M records/s, median 28.5M | same runs |
+| Journal bytes per second | 2,207 / 2,152 / 2,173 MB/s | same runs |
+| Records skipped | 0 | same runs |
+| Delta read from the stored cursor | 6,428 records, 0.5 MB, under 1 ms | `filexd journal --read` |
+| Paths in a 20 record tail | 18 of 20 | the index, then `OpenFileById` |
+| Names in a 20 record tail | 0 of 20 | no admin: Windows strips names |
+| `filexd.exe` | 2.12 MB, up from 2.09 MB | `ls -l` |
+
+Four facts from W1:
+
+1. **The page cache was warm.** The build had just written those 28 MB. A cold read after a boot will be slower, so the budget floor is 1M records/s: 28 times below the measured rate. It catches a regression, not machine noise. A later run taken during a build took 40 ms (8.2M records/s) on the same 25 MB journal, which is the spread to expect from disk pressure.
+2. **Without admin the journal gives file numbers, not names.** That is a Windows privacy rule. A live file can still be named with `OpenFileById`, and a deleted file that the index knows is named from `files.fid`. Only an unindexed deletion needs the path cache that W2 builds, so the tail shows `(no path)` rather than a guess for that case.
+3. **A read must start on a record boundary.** A start USN in the middle of a record fails with error 87. A USN is a byte offset, so a record carries the offset it sits at, and that is how the parser lines a buffer up again. The tail reads from the first record: 13 ms for 32 MB.
+4. **The volume handle is the root folder, not the device path.** With a normal user token, `\\.\C:` plus `FILE_TRAVERSE` returns error 123 on this build; `C:\` with backup semantics works for both the journal read and `OpenFileById`.
+
+## W1 bench detail — 14 December 2026
+
+`filex-bench` was planned for W5 and built in W1, because the first scan found a bug.
+Machine: this PC, release build, corpus on the system SSD.
+
+| Measure | Value | How |
+|---|---|---|
+| Corpus, 100,000 files in 300 projects | built in 23.5 s, 133 MB on disk | `filex-bench make` |
+| Cold scan, empty index | 12.5 to 14.8 s over four runs | `filex-bench scan`, `gate` |
+| Warm scan, no change | 3.1 to 3.6 s | same |
+| Search, 500 queries, 50 hits each | p50 8.3–9.0 ms, p95 12.9–14.4 ms, p99 13.3–14.3 ms | `filex-bench search`, `gate` |
+| Index size after 100,000 files | 129 MB | `ls -l` |
+| Gate | 7 checks, 0 failed, exit 0 | `filex-bench gate` |
+
+Three facts from the bench:
+
+1. **The first scan did not finish in 295 s.** It was worse than linear: 2,000 files took 0.5 s, 10,000 took 5.4 s, 100,000 never finished. The search table was replaced by path on every insert, and a full-text table has no index on a column, so every insert scanned the whole table. Keying the table by file id took 10,000 files to 1.4 s and 100,000 to 12.5 s. That is why this tool exists before the first screen is finished.
+2. **"Cold" means an empty index, not a cold disk.** The corpus was just written, so the page cache is warm. A scan after a reboot will be slower. The budget of 180 s has room for that; the measured 12.5 s is the shape of the number, not the worst case.
+3. **The warm scan still costs 3.4 s.** It opens every file for its id. That is the price of identity on 100,000 files, and it is the number W12's MFT path must beat.
+
+## Budget changes
+
+Every change to a budget needs an entry here, with a reason.
+
+- 2026-12-14: budgets set for the first time. Sources: measured W0 numbers for memory and binary, and design targets for anything not built yet (search, scan, tray, CPU). Unbuilt budgets are marked "unbuilt" in the log until their week lands.
+- 2026-12-14: the tray budget is **35 MB**, one number, in `bench/budgets.toml`. 12 MB is a stretch goal, not a gate. Reason: W0 showed the renderer is the 60 MB floor, so a window that closes must release it. W4 spiked whether that is possible; the answer is logged here when it lands.
+- 2026-12-14: new budget `[journal] read_records_per_s = 1,000,000`. Reason: W1 measured 28.5M records/s on a warm cache and the number must not regress in silence. The floor sits 28 times lower than the measurement, because a cold disk and a smaller page cache are not regressions.
+- 2026-12-14: new budget `[search] hits_per_query = 40`. Reason: the gate could go green with an empty search table, because a search that finds nothing is fast. The bench asks for 50 hits and the corpus returns 50 every time, so 40 catches a broken index and keeps room for a query that matches fewer files.

@@ -1,0 +1,15 @@
+[package]
+name = "filex-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The speed guard: a repeatable corpus, and a gate against the budgets"
+
+[[bin]]
+name = "filex-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+filex-core = { path = "../filex-core" }

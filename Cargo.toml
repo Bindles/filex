@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/filex-core", "crates/filex-cli", "crates/filex-app", "crates/filex-bench"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+serde_json = "1"
+sha2 = "0.10"
+chrono = "0.4"
+tempfile = "3"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+
+# Lean and fast. Every release build is fully linked and stripped:
+# - one codegen unit and full LTO let the compiler inline across crates
+# - panic = abort drops the unwinding tables
+# - strip drops symbols and debug info
+# Cost: a slower release link. That is paid once.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

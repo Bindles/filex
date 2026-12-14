@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Filex — you cannot lose work silently</title>
+<meta name="description" content="Filex is a local-first workspace for Windows. It watches your folders, remembers what you were doing, and asks before anything goes quiet.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="how.html">How</a>
+      <a href="why.html">Why</a>
+      <a href="blog/index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Local-first · Windows · Early build</p>
+    <h1>You cannot lose <span class="accent">work</span> silently.</h1>
+    <p class="lede">Filex watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.</p>
+    <p class="actions">
+      <a class="button" href="how.html">How it works</a>
+      <a class="quiet" href="https://github.com/Bindles/filex">Read the code &rarr;</a>
+    </p>
+
+    <div class="numbers" role="list" aria-label="Measured on one Windows 11 PC">
+      <div role="listitem"><b>12.8 s</b><span>100,000 files, scanned</span></div>
+      <div role="listitem"><b>13.3 ms</b><span>search, 95th percentile</span></div>
+      <div role="listitem"><b>9.16 MB</b><span>app on disk</span></div>
+      <div role="listitem"><b>0</b><span>accounts, servers, calls</span></div>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <span class="tag">See</span>
+        <h3>Every change, in order</h3>
+        <p>Windows already keeps a log of every write, move and delete on NTFS. Filex reads that log in one pass. No walk of the disk, no polling, no missed file.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Keep</span>
+        <h3>The old bytes, before they go</h3>
+        <p>Before a file changes for the first time that day, Filex copies what is there. The copy is the undo point. Undo is a real file, not a promise.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Ask</span>
+        <h3>Five questions a week</h3>
+        <p>Work that mattered once and went quiet gets a card: keep, snooze, let go. The app does the remembering. You say yes or no.</p>
+      </div>
+    </div>
+
+    <section class="promise">
+      <p>Not &ldquo;you will never lose work&rdquo;. That is a lie. The promise is smaller and true: <strong>if a thing goes away, Filex tells you, keeps a copy where it can, and asks you what to do.</strong></p>
+    </section>
+
+    <h2>Where it stands</h2>
+    <div class="status">
+      <div>
+        <h3>Works today</h3>
+        <ul>
+          <li>Index, file identity, projects, sessions</li>
+          <li>The change journal reader: 28.5M records a second</li>
+          <li>Rank, sessions, ledger and the Wake queue</li>
+          <li>The command line, 19 commands</li>
+          <li>The speed guard: 100,000 files, 7 budgets</li>
+          <li>One window, 199 ms cold start</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Next</h3>
+        <ul>
+          <li>The live watcher: journal into the index</li>
+          <li>Tray, global hotkey, Pause and Resume</li>
+          <li>The Wake review screen</li>
+          <li>Search, Timeline and Project screens</li>
+          <li>A 1M file run on a slow disk</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="note">Filex is pre-0.1. The engine is real and measured. The screens are not all built. This page says what works, not what is planned.</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span>No account. No telemetry. No network call.</span>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,16 @@
+[package]
+name = "filex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "filexd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+filex-core = { path = "../filex-core" }
