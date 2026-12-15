@@ -1,0 +1,1194 @@
+//! The live watcher: journal records become rows, events and a moving cursor.
+//!
+//! W1 read the journal. This module decides what a record means, gives it a
+//! path, and writes the file row, the event and the cursor in one transaction.
+//! A crash between two reads can then never skip a change: the stored cursor
+//! moves only with the rows it belongs to.
+//!
+//! Two limits are named, never hidden:
+//!
+//! - Without admin, Windows sends no names. A live file is named by its number,
+//!   a known file from the index, and a deleted one from the folder cache.
+//! - A journal that wrapped or was recreated has lost records. The watched
+//!   folders are walked again and the ledger gets one `gap` line. No guess.
+
+use crate::db::now;
+use crate::fsid;
+use crate::index;
+use crate::projects;
+use crate::usn::{self, Cursor, FileRef, JournalData, Record};
+use anyhow::{bail, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+
+/// The pending-change ring. One file can change many times in one read, and
+/// the ledger gets one line per file per read, from this fixed space.
+const RING: usize = 8192;
+
+/// A folder. Journal records for folders move the cache and the rows under
+/// them, not a file row of their own.
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+// -------------------------------------------------------------- the meaning ---
+
+/// What a record asks the path cache to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// The newest path: a create, a write, or the new name of a rename.
+    New,
+    /// The name before a rename. Never ask the file itself: it already moved.
+    Old,
+    /// The file is gone. The index holds the last path we saw.
+    Gone,
+}
+
+/// One file, after a burst is folded down to one change.
+#[derive(Clone, Debug)]
+struct Change {
+    fid: FileRef,
+    parent: FileRef,
+    old_parent: Option<FileRef>,
+    name: String,
+    old_name: Option<String>,
+    attributes: u32,
+    reason: u32,
+    ts: i64,
+}
+
+impl Change {
+    fn from_record(record: &Record) -> Self {
+        let old = record.reason & usn::REASON_RENAME_OLD_NAME != 0;
+        Self {
+            fid: record.fid,
+            parent: record.parent,
+            old_parent: if old { Some(record.parent) } else { None },
+            name: if old { String::new() } else { record.name.clone() },
+            old_name: if old { Some(record.name.clone()) } else { None },
+            attributes: record.attributes,
+            reason: record.reason,
+            ts: record.ts,
+        }
+    }
+
+    fn merge(&mut self, record: &Record) {
+        let old = record.reason & usn::REASON_RENAME_OLD_NAME != 0;
+        if old {
+            self.old_name = Some(record.name.clone());
+            self.old_parent = Some(record.parent);
+        } else {
+            self.name = record.name.clone();
+            self.parent = record.parent;
+        }
+        self.attributes |= record.attributes;
+        self.reason |= record.reason;
+        self.ts = record.ts;
+    }
+}
+
+/// One line per file per read, from a fixed space. A file that changes ten
+/// times in one read is one change, not ten. When the ring is full the oldest
+/// change goes out at once, so memory never grows with the burst.
+#[derive(Default)]
+struct Ring {
+    pending: HashMap<FileRef, Change>,
+    order: VecDeque<FileRef>,
+}
+
+impl Ring {
+    fn new() -> Self {
+        Self {
+            pending: HashMap::with_capacity(256),
+            order: VecDeque::with_capacity(RING),
+        }
+    }
+
+    /// Adds one record. Returns a change that had to go out now.
+    fn push(&mut self, record: &Record) -> Option<Change> {
+        if let Some(change) = self.pending.get_mut(&record.fid) {
+            change.merge(record);
+            return None;
+        }
+        let evicted = if self.pending.len() >= RING {
+            let oldest = self.order.pop_front()?;
+            self.pending.remove(&oldest)
+        } else {
+            None
+        };
+        self.order.push_back(record.fid);
+        self.pending
+            .insert(record.fid, Change::from_record(record));
+        evicted
+    }
+
+    fn drain(&mut self) -> Vec<Change> {
+        let mut out = Vec::with_capacity(self.pending.len());
+        for fid in self.order.drain(..) {
+            if let Some(change) = self.pending.remove(&fid) {
+                out.push(change);
+            }
+        }
+        out
+    }
+}
+
+/// Folder numbers to paths, kept for one batch of reads.
+///
+/// This is the only name source for a deleted file, and for any file when the
+/// journal is read without admin. A folder that moves or goes away is dropped.
+#[derive(Default)]
+pub struct PathCache {
+    dirs: HashMap<FileRef, Option<String>>,
+}
+
+impl PathCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn dir(
+        &mut self,
+        fid: FileRef,
+        lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+    ) -> Option<String> {
+        if let Some(found) = self.dirs.get(&fid) {
+            return found.clone();
+        }
+        let found = lookup(&fid);
+        self.dirs.insert(fid, found.clone());
+        found
+    }
+
+    fn forget(&mut self, fid: FileRef) {
+        self.dirs.remove(&fid);
+    }
+
+    fn forget_under(&mut self, dir: &str) {
+        let mut prefix = dir.trim_end_matches('\\').to_lowercase();
+        if prefix.is_empty() {
+            self.dirs.clear();
+            return;
+        }
+        prefix.push('\\');
+        self.dirs.retain(|_, path| match path {
+            Some(path) => !path.to_lowercase().starts_with(&prefix),
+            None => true,
+        });
+    }
+}
+
+// ---------------------------------------------------------------- the place ---
+
+/// The folders Filex watches, from `meta`. New changes are kept only inside
+/// them, plus any file the index already knows: that is how a file that moved
+/// out of a watched folder still gets its line.
+struct Scope {
+    roots: Vec<String>,
+}
+
+impl Scope {
+    fn load(conn: &Connection) -> Result<Self> {
+        let mut roots: Vec<String> = index::roots(conn)?
+            .iter()
+            .map(|root| root.to_string_lossy().to_string())
+            .collect();
+        roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+        Ok(Self { roots })
+    }
+
+    fn root_of(&self, path: &str) -> Option<&str> {
+        let lower = path.to_lowercase();
+        self.roots
+            .iter()
+            .find(|root| {
+                let root = root.to_lowercase();
+                lower == root
+                    || (lower.starts_with(&root)
+                        && lower.as_bytes().get(root.len()) == Some(&b'\\'))
+            })
+            .map(String::as_str)
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.root_of(path).is_some()
+    }
+
+    /// The same folders the scan leaves out, below the root. The root itself
+    /// is not checked: a temp folder may start with a dot.
+    fn skip(&self, path: &str) -> bool {
+        let Some(root) = self.root_of(path) else {
+            return false;
+        };
+        let rest = path.get(root.len()..).unwrap_or("");
+        rest.split('\\').any(|part| {
+            !part.is_empty() && (part.starts_with('.') || index::skip_dir(part))
+        })
+    }
+}
+
+/// Project roots, so a new file lands on its project without a query each.
+struct Catalogue {
+    roots: Vec<(String, i64)>,
+}
+
+impl Catalogue {
+    fn load(conn: &Connection) -> Result<Self> {
+        let mut roots: Vec<(String, i64)> = projects::all(conn)?
+            .into_iter()
+            .map(|project| (project.root.to_string_lossy().to_lowercase(), project.id))
+            .collect();
+        roots.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
+        Ok(Self { roots })
+    }
+
+    fn id_of(&self, path: &str) -> Option<i64> {
+        let lower = path.to_lowercase();
+        self.roots
+            .iter()
+            .find(|(root, _)| {
+                lower.starts_with(root) && lower.as_bytes().get(root.len()) == Some(&b'\\')
+            })
+            .map(|(_, id)| *id)
+    }
+}
+
+struct Row {
+    id: i64,
+    path: String,
+    size: i64,
+    missing: i64,
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.ends_with('\\') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}\\{name}")
+    }
+}
+
+fn parent_of(path: &str) -> &str {
+    match path.rfind('\\') {
+        Some(at) => &path[..at],
+        None => "",
+    }
+}
+
+fn index_path(conn: &Connection, fid_text: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT path FROM files WHERE fid = ?1 ORDER BY missing ASC, last_seen DESC LIMIT 1",
+        [fid_text],
+        |row| row.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn row_of(conn: &Connection, fid_text: &str, path: &str) -> Result<Option<Row>> {
+    let by_fid = conn
+        .query_row(
+            "SELECT id, path, size, missing FROM files WHERE fid = ?1
+             ORDER BY missing ASC, last_seen DESC LIMIT 1",
+            [fid_text],
+            |row| {
+                Ok(Row {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    size: row.get(2)?,
+                    missing: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    if by_fid.is_some() {
+        return Ok(by_fid);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT id, path, size, missing FROM files WHERE path = ?1",
+            [path],
+            |row| {
+                Ok(Row {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    size: row.get(2)?,
+                    missing: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Cheapest source first for the name a record needs.
+fn locate(
+    conn: &Connection,
+    cache: &mut PathCache,
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+    fid: FileRef,
+    fid_text: &str,
+    parent: FileRef,
+    name: &str,
+    ask: Ask,
+) -> Option<String> {
+    let named = if name.is_empty() {
+        None
+    } else {
+        cache.dir(parent, lookup).map(|dir| join(&dir, name))
+    };
+    match ask {
+        Ask::Gone => index_path(conn, fid_text).or(named),
+        Ask::Old => named.or_else(|| index_path(conn, fid_text)),
+        Ask::New => named
+            .or_else(|| lookup(&fid))
+            .or_else(|| index_path(conn, fid_text)),
+    }
+}
+
+/// The one kind the ledger shows for a change, from the bits it carries.
+fn kind_of(reason: u32, from: Option<&str>, to: &str) -> &'static str {
+    if reason & usn::REASON_FILE_DELETE != 0 {
+        return "delete";
+    }
+    if reason & (usn::REASON_RENAME_OLD_NAME | usn::REASON_RENAME_NEW_NAME) != 0 {
+        return match from {
+            Some(old) if !parent_of(old).eq_ignore_ascii_case(parent_of(to)) => "move",
+            _ => "rename",
+        };
+    }
+    if reason & usn::REASON_FILE_CREATE != 0 {
+        return "create";
+    }
+    if reason
+        & (usn::REASON_DATA_OVERWRITE
+            | usn::REASON_DATA_EXTEND
+            | usn::REASON_DATA_TRUNCATION
+            | usn::REASON_BASIC_INFO_CHANGE
+            | 0x0020_0000)
+        != 0
+    {
+        return "write";
+    }
+    "other"
+}
+
+fn file_facts(path: &str) -> Option<(i64, i64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0);
+    Some((meta.len() as i64, mtime))
+}
+
+/// A folder moved: the rows below it move with it. One scan of the table, and
+/// the search rows get the new path too, so a search still finds the file.
+fn rewrite_under(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    if old.is_empty() || old.eq_ignore_ascii_case(new) {
+        return Ok(0);
+    }
+    // `new` plus the old path from the separator on, so the child keeps it.
+    let from = old.len() as i64 + 1;
+    let rows = conn.execute(
+        "UPDATE files SET path = ?1 || substr(path, ?2)
+         WHERE substr(path, 1, ?2 - 1) = ?3",
+        params![new, from, old],
+    )?;
+    conn.execute(
+        "UPDATE files_fts SET path = ?1 || substr(path, ?2)
+         WHERE substr(path, 1, ?2 - 1) = ?3",
+        params![new, from, old],
+    )?;
+    Ok(rows)
+}
+
+/// A folder moved without a name for where it was. Walk the new folder and put
+/// every known file back under its real path. A file number survives the move,
+/// so the row is found and fixed. Nothing is written to disk.
+fn repair_under(conn: &Connection, dir: &str) -> Result<usize> {
+    let mut fixed = 0usize;
+    let walk = walkdir::WalkDir::new(dir)
+        .max_depth(24)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !(entry.file_type().is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .map(|name| name.starts_with('.') || index::skip_dir(name))
+                        .unwrap_or(false))
+        })
+        .filter_map(|entry| entry.ok());
+    for entry in walk {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path().to_string_lossy().to_string();
+        let Some(fid) = fsid::file_id(entry.path()) else {
+            continue;
+        };
+        let updated = conn.execute(
+            "UPDATE files SET path = ?1, missing = 0, last_seen = ?2
+             WHERE fid = ?3 AND path <> ?1",
+            params![&path, now(), &fid],
+        )?;
+        if updated == 0 {
+            continue;
+        }
+        fixed += 1;
+        let id: Option<i64> = conn
+            .query_row("SELECT id FROM files WHERE path = ?1", [&path], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(id) = id {
+            conn.execute(
+                "UPDATE files_fts SET path = ?1 WHERE rowid = ?2",
+                params![&path, id],
+            )?;
+        }
+    }
+    Ok(fixed)
+}
+
+// ------------------------------------------------------------------- result ---
+
+/// What one batch of records did. Counts are the truth the CLI prints.
+#[derive(Clone, Debug, Default)]
+pub struct Applied {
+    pub records: usize,
+    pub changes: usize,
+    pub created: usize,
+    pub updated: usize,
+    pub deleted: usize,
+    pub ignored: usize,
+    pub outside: usize,
+    pub unresolved: usize,
+    pub events: usize,
+    pub next_usn: i64,
+    pub lines: Vec<(String, String)>,
+}
+
+impl Applied {
+    fn add(&mut self, other: &Applied) {
+        self.records += other.records;
+        self.changes += other.changes;
+        self.created += other.created;
+        self.updated += other.updated;
+        self.deleted += other.deleted;
+        self.ignored += other.ignored;
+        self.outside += other.outside;
+        self.unresolved += other.unresolved;
+        self.events += other.events;
+        self.next_usn = other.next_usn;
+        let room = 32usize.saturating_sub(self.lines.len());
+        self.lines.extend(other.lines.iter().take(room).cloned());
+    }
+}
+
+// --------------------------------------------------------------- the writing ---
+
+/// One record in the ledger, one row in the index, one cursor move.
+fn apply_change(
+    conn: &Connection,
+    scope: &Scope,
+    catalogue: &Catalogue,
+    cache: &mut PathCache,
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+    serial: u32,
+    change: &Change,
+    stats: &mut Applied,
+) -> Result<()> {
+    stats.changes += 1;
+    let fid_text = change.fid.fid(serial);
+    let renaming =
+        change.reason & (usn::REASON_RENAME_OLD_NAME | usn::REASON_RENAME_NEW_NAME) != 0;
+    let deleting = change.reason & usn::REASON_FILE_DELETE != 0;
+
+    let to = locate(
+        conn,
+        cache,
+        lookup,
+        change.fid,
+        &fid_text,
+        change.parent,
+        &change.name,
+        if deleting { Ask::Gone } else { Ask::New },
+    );
+    let from = if renaming {
+        match &change.old_name {
+            Some(name) if !name.is_empty() => locate(
+                conn,
+                cache,
+                lookup,
+                change.fid,
+                &fid_text,
+                change.old_parent.unwrap_or(change.parent),
+                name,
+                Ask::Old,
+            ),
+            _ => index_path(conn, &fid_text),
+        }
+    } else {
+        None
+    };
+
+    // A folder is not a file row. A move takes its children with it.
+    if change.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        // The journal writes an old name and then a new one. The new one is
+        // where the rename is done, so only it repairs rows and writes a line.
+        if renaming && change.reason & usn::REASON_RENAME_NEW_NAME == 0 {
+            cache.forget(change.fid);
+            stats.ignored += 1;
+            return Ok(());
+        }
+        let ts = if change.ts > 0 { change.ts } else { now() };
+        // One folder move is one line, even when the journal says it twice.
+        let fresh = match (renaming, to.as_deref()) {
+            (true, Some(new)) => conn
+                .query_row(
+                    "SELECT 1 FROM events WHERE kind = 'move' AND source = 'journal'
+                     AND path = ?1 AND ts >= ?2 LIMIT 1",
+                    params![new, ts.saturating_sub(10)],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_none(),
+            _ => true,
+        };
+        if fresh && renaming {
+            match (from.as_deref(), to.as_deref()) {
+                (Some(old), Some(new)) => {
+                    rewrite_under(conn, old, new)?;
+                }
+                // Without admin there is no old name to cut. Each child is
+                // still known by its number, so walk the new folder and fix
+                // every row below it. One line says the folder moved.
+                (None, Some(new)) => {
+                    repair_under(conn, new)?;
+                }
+                _ => {}
+            }
+        }
+        if let Some(path) = from.as_deref().or(to.as_deref()) {
+            cache.forget_under(path);
+        }
+        cache.forget(change.fid);
+        if fresh && renaming {
+            if let Some(new) = to.as_deref() {
+                if scope.holds(new) && !scope.skip(new) {
+                    index::add_event(
+                        conn,
+                        ts,
+                        "move",
+                        "journal",
+                        None,
+                        catalogue.id_of(new),
+                        new,
+                        from.as_deref(),
+                    )?;
+                    stats.events += 1;
+                    let line = ("move".to_string(), new.to_string());
+                    stats.lines.push(line);
+                    if stats.lines.len() > 32 {
+                        stats.lines.remove(0);
+                    }
+                }
+            }
+        }
+        stats.ignored += 1;
+        return Ok(());
+    }
+    if renaming {
+        cache.forget(change.fid);
+        if let Some(old) = from.as_deref() {
+            cache.forget_under(old);
+        }
+    }
+
+    let Some(path) = to else {
+        // No name for the file. If its folder is outside the watched folders,
+        // the change was never ours to record.
+        if let Some(dir) = cache.dir(change.parent, lookup) {
+            if !scope.holds(&dir) {
+                stats.outside += 1;
+                return Ok(());
+            }
+        }
+        stats.unresolved += 1;
+        return Ok(());
+    };
+    let known = row_of(conn, &fid_text, &path)?;
+    let in_scope = scope.holds(&path)
+        || from
+            .as_deref()
+            .map(|old| scope.holds(old))
+            .unwrap_or(false)
+        || known.is_some();
+    if !in_scope {
+        stats.outside += 1;
+        return Ok(());
+    }
+    if scope.skip(&path) {
+        stats.ignored += 1;
+        return Ok(());
+    }
+
+    let mut kind = kind_of(change.reason, from.as_deref(), &path);
+    if kind == "other" {
+        stats.ignored += 1;
+        return Ok(());
+    }
+    // The journal sends the create bit again on the record that closes the
+    // file. One file was created, so the second line is a write.
+    if kind == "create" {
+        if let Some(row) = &known {
+            if row.missing == 0 {
+                kind = "write";
+            }
+        }
+    }
+
+    // A V4 record carries no time. The change is real, so it gets the clock.
+    let ts = if change.ts > 0 { change.ts } else { now() };
+    let project = catalogue.id_of(&path);
+    let mut file_id = known.as_ref().map(|row| row.id);
+    let mut event_path = path.clone();
+    let mut from_path = from.clone();
+    if renaming && from_path.is_none() {
+        from_path = known.as_ref().map(|row| row.path.clone());
+    }
+    if renaming {
+        if let Some(old) = from_path.as_deref() {
+            if old.eq_ignore_ascii_case(&path) {
+                // The new name already reached the row in an earlier read.
+                stats.ignored += 1;
+                return Ok(());
+            }
+        }
+    }
+
+    if kind == "delete" {
+        if let Some(row) = &known {
+            conn.execute(
+                "UPDATE files SET missing = 1, last_seen = ?1 WHERE id = ?2",
+                params![now(), row.id],
+            )?;
+            event_path = row.path.clone();
+        }
+        index::add_event(
+            conn,
+            ts,
+            "delete",
+            "journal",
+            file_id,
+            project,
+            &event_path,
+            None,
+        )?;
+        stats.deleted += 1;
+        stats.events += 1;
+        let line = ("delete".to_string(), event_path);
+        stats.lines.push(line);
+        if stats.lines.len() > 32 {
+            stats.lines.remove(0);
+        }
+        return Ok(());
+    }
+
+    let facts = file_facts(&path);
+    if facts.is_none() && known.is_none() {
+        // Gone before we looked, and no row to keep. A delete record follows.
+        stats.ignored += 1;
+        return Ok(());
+    }
+    let (size, mtime) = match facts {
+        Some((size, mtime)) => (size, mtime),
+        None => (known.as_ref().map(|row| row.size).unwrap_or(0), ts),
+    };
+    let ext = Path::new(&path)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    match &known {
+        Some(row) => {
+            conn.execute(
+                "UPDATE files SET path = ?1, fid = ?2, size = ?3, mtime = ?4, ext = ?5,
+                 project_id = ?6, missing = 0, last_seen = ?7 WHERE id = ?8",
+                params![&path, &fid_text, size, mtime, &ext, project, now(), row.id],
+            )?;
+            stats.updated += 1;
+        }
+        None => {
+            let id: i64 = conn.query_row(
+                "INSERT INTO files(fid, path, size, mtime, ext, project_id,
+                                   first_seen, last_seen, missing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 0) RETURNING id",
+                params![&fid_text, &path, size, mtime, &ext, project, now()],
+                |row| row.get(0),
+            )?;
+            file_id = Some(id);
+            stats.created += 1;
+        }
+    }
+
+    if let Some(id) = file_id {
+        let body = if index::is_text(&ext) {
+            index::read_body(Path::new(&path))
+        } else {
+            None
+        };
+        index::index_fts(conn, id, &path, body.as_deref().unwrap_or(""))?;
+    }
+
+    index::add_event(
+        conn,
+        ts,
+        kind,
+        "journal",
+        file_id,
+        project,
+        &event_path,
+        from_path.as_deref(),
+    )?;
+    stats.events += 1;
+    let line = (kind.to_string(), path.clone());
+    stats.lines.push(line);
+    if stats.lines.len() > 32 {
+        stats.lines.remove(0);
+    }
+    Ok(())
+}
+
+/// Applies one read of records. The cursor moves in the same transaction, so a
+/// crash can only lose a read that was never stored, never a change that was.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_batch(
+    conn: &mut Connection,
+    volume: char,
+    serial: u32,
+    cursor: Cursor,
+    records: &[Record],
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+    cache: &mut PathCache,
+) -> Result<Applied> {
+    let tx = conn.transaction()?;
+    let scope = Scope::load(&tx)?;
+    let catalogue = Catalogue::load(&tx)?;
+    let mut stats = Applied {
+        next_usn: cursor.next_usn,
+        ..Default::default()
+    };
+    let mut ring = Ring::new();
+
+    for record in records {
+        stats.records += 1;
+        if let Some(change) = ring.push(record) {
+            apply_change(
+                &tx,
+                &scope,
+                &catalogue,
+                cache,
+                lookup,
+                serial,
+                &change,
+                &mut stats,
+            )?;
+        }
+    }
+    for change in ring.drain() {
+        apply_change(
+            &tx,
+            &scope,
+            &catalogue,
+            cache,
+            lookup,
+            serial,
+            &change,
+            &mut stats,
+        )?;
+    }
+
+    // One line per five minutes, not one per read: a name-less volume would
+    // otherwise drown the ledger. The count keeps what the lines leave out.
+    if stats.unresolved > 0 {
+        let at: i64 = crate::db::get_meta(&tx, "unresolved.at")?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let count: i64 = crate::db::get_meta(&tx, "unresolved.count")?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+            + stats.unresolved as i64;
+        let clock = now();
+        if clock.saturating_sub(at) >= 300 {
+            let text = format!(
+                "{count} change(s) had no name: Windows sends file numbers, not names, without admin"
+            );
+            index::add_event(&tx, clock, "unresolved", "journal", None, None, &text, None)?;
+            crate::db::set_meta(&tx, "unresolved.at", &clock.to_string())?;
+            crate::db::set_meta(&tx, "unresolved.count", "0")?;
+        } else {
+            crate::db::set_meta(&tx, "unresolved.count", &count.to_string())?;
+        }
+    }
+    usn::save_cursor(&tx, volume, cursor.journal_id, cursor.next_usn)?;
+    tx.commit()?;
+    Ok(stats)
+}
+
+/// Applies one read of records, with a fresh folder cache.
+#[allow(clippy::too_many_arguments)]
+pub fn apply(
+    conn: &mut Connection,
+    volume: char,
+    serial: u32,
+    cursor: Cursor,
+    records: &[Record],
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+) -> Result<Applied> {
+    apply_batch(
+        conn,
+        volume,
+        serial,
+        cursor,
+        records,
+        lookup,
+        &mut PathCache::new(),
+    )
+}
+
+// ------------------------------------------------------------- start of a run ---
+
+/// A journal is a ring. When records are gone, the answer is a walk, named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+    Wrapped,
+    Recreated,
+    Backwards,
+}
+
+impl Gap {
+    pub fn text(&self) -> &'static str {
+        match self {
+            Gap::Wrapped => "the journal wrapped and its oldest records are gone",
+            Gap::Recreated => "the journal was recreated and the stored place means nothing",
+            Gap::Backwards => "the stored place is past the end of the journal",
+        }
+    }
+}
+
+/// Where a run starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The stored place is still in the journal. Read forward from it.
+    Forward { from: i64 },
+    /// Records are gone. Walk the folders, then read forward from the end.
+    Rescan { why: Gap, from: i64 },
+    /// Nothing stored. Watch from now; a scan covers the past.
+    Fresh { from: i64 },
+}
+
+/// The whole decision, in one place, so a test can make it without a disk.
+pub fn choose(stored: Option<Cursor>, data: &JournalData) -> Start {
+    let end = data.next_usn;
+    let Some(stored) = stored else {
+        return Start::Fresh { from: end };
+    };
+    if stored.journal_id != data.id {
+        return Start::Rescan {
+            why: Gap::Recreated,
+            from: end,
+        };
+    }
+    if stored.next_usn < data.first_usn {
+        return Start::Rescan {
+            why: Gap::Wrapped,
+            from: end,
+        };
+    }
+    if stored.next_usn > end {
+        return Start::Rescan {
+            why: Gap::Backwards,
+            from: end,
+        };
+    }
+    Start::Forward {
+        from: stored.next_usn,
+    }
+}
+
+/// Walks every watched folder, then says in the ledger that a gap happened.
+/// It never moves or deletes a file: a scan only reads and upserts.
+pub fn mark_gap(
+    conn: &mut Connection,
+    data_dir: &Path,
+    volume: char,
+    why: Gap,
+    journal_id: u64,
+    from: i64,
+) -> Result<String> {
+    let roots = index::roots(conn)?;
+    let mut walked = 0usize;
+    let mut files = 0usize;
+    let mut gone = 0usize;
+    for root in &roots {
+        if !root.exists() {
+            gone += 1;
+            continue;
+        }
+        let report = index::scan(conn, root, data_dir, crate::default_budget(root))?;
+        walked += 1;
+        files += report.scanned;
+    }
+
+    let text = if roots.is_empty() {
+        format!(
+            "journal gap ({}): no watched folders yet, so there is nothing to walk; run `filexd scan <folder>`",
+            why.text()
+        )
+    } else {
+        let mut text = format!(
+            "journal gap ({}): walked {walked} of {} folders, {files} files seen",
+            why.text(),
+            roots.len()
+        );
+        if gone > 0 {
+            text.push_str(&format!(", {gone} folder(s) not there"));
+        }
+        text
+    };
+
+    conn.execute(
+        "INSERT INTO events(ts, kind, source, path) VALUES (?1, 'gap', 'journal', ?2)",
+        params![now(), &text],
+    )?;
+    usn::save_cursor(conn, volume, journal_id, from)?;
+    Ok(text)
+}
+
+/// What the start of a run did.
+#[derive(Clone, Debug)]
+pub struct CatchUp {
+    pub start: Start,
+    pub gap: Option<String>,
+    pub applied: Applied,
+}
+
+/// Reads from the stored place to the end, once. This is the catch-up after
+/// the app was closed, and the first thing a live watch does.
+pub fn catch_up(
+    conn: &mut Connection,
+    data_dir: &Path,
+    reader: &mut usn::Reader,
+    volume: char,
+) -> Result<CatchUp> {
+    let data = reader.refresh()?;
+    let stored = usn::load_cursor(conn, volume)?;
+    let start = choose(stored, &data);
+    let serial = reader.serial();
+    let mut gap = None;
+
+    let applied = match start {
+        Start::Fresh { from } => {
+            usn::save_cursor(conn, volume, data.id, from)?;
+            Applied {
+                next_usn: from,
+                ..Default::default()
+            }
+        }
+        Start::Rescan { why, from } => {
+            gap = Some(mark_gap(conn, data_dir, volume, why, data.id, from)?);
+            Applied {
+                next_usn: from,
+                ..Default::default()
+            }
+        }
+        Start::Forward { from } => apply_from(
+            conn,
+            reader,
+            volume,
+            serial,
+            from,
+            data.next_usn,
+            |_| {},
+        )?,
+    };
+
+    Ok(CatchUp { start, gap, applied })
+}
+
+/// Reads and applies every record from `from` to `until`. One batch, one
+/// transaction, one cursor move.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_from(
+    conn: &mut Connection,
+    reader: &mut usn::Reader,
+    volume: char,
+    serial: u32,
+    from: i64,
+    until: i64,
+    mut on_batch: impl FnMut(&Applied),
+) -> Result<Applied> {
+    let mut total = Applied {
+        next_usn: from,
+        ..Default::default()
+    };
+    let mut cache = PathCache::new();
+    let mut at = from;
+
+    while at < until {
+        let mut records: Vec<Record> = Vec::new();
+        let chunk = reader.chunk(at, 0, |view| records.push(view.owned()))?;
+        let Some(chunk) = chunk else { break };
+        if chunk.records == 0 {
+            bail!("the journal gave an unreadable record at {at}; the cursor stays there");
+        }
+        // After a record we cannot read, the only safe place is its end.
+        let next = if chunk.skipped > 0 {
+            chunk.last_usn
+        } else {
+            chunk.next_usn
+        };
+        if next <= at {
+            break;
+        }
+        let cursor = Cursor {
+            journal_id: reader.data().id,
+            next_usn: next,
+        };
+        let applied = {
+            let mut lookup = |fid: &FileRef| reader.journal().path_of(fid);
+            apply_batch(
+                conn,
+                volume,
+                serial,
+                cursor,
+                &records,
+                &mut lookup,
+                &mut cache,
+            )?
+        };
+        total.add(&applied);
+        on_batch(&applied);
+        at = next;
+        if chunk.skipped > 0 {
+            bail!("the journal gave a record we cannot read at {at}; the cursor stays before it");
+        }
+    }
+
+    Ok(total)
+}
+
+/// One watcher per machine. Two processes reading one cursor would write the
+/// same change twice. The lock is the open file itself: it closes when the
+/// process ends, so a crash never leaves a stale lock to clear by hand.
+pub fn claim(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let file = options.open(dir.join("watch.lock")).ok()?;
+    let _ = file.set_len(0);
+    {
+        use std::io::Write;
+        let _ = (&file).write_all(std::process::id().to_string().as_bytes());
+    }
+    Some(file)
+}
+
+/// What a live run saw.
+#[derive(Clone, Debug, Default)]
+pub struct Followed {
+    pub batches: u64,
+    pub records: u64,
+    pub events: u64,
+    pub gaps: u64,
+    pub last_gap: Option<String>,
+}
+
+/// The live loop. It waits on the journal, not on a timer, so an idle Filex
+/// costs no CPU and a change lands in the ledger in a few milliseconds.
+#[allow(clippy::too_many_arguments)]
+pub fn follow(
+    conn: &mut Connection,
+    data_dir: &Path,
+    reader: &mut usn::Reader,
+    volume: char,
+    wait_ms: u32,
+    stop: &dyn Fn() -> bool,
+    mut on_batch: impl FnMut(&Applied),
+) -> Result<Followed> {
+    let serial = reader.serial();
+    let mut out = Followed::default();
+    let mut cache = PathCache::new();
+
+    while !stop() {
+        let data = reader.refresh()?;
+        let stored = usn::load_cursor(conn, volume)?.unwrap_or(Cursor {
+            journal_id: data.id,
+            next_usn: data.next_usn,
+        });
+
+        match choose(Some(stored), &data) {
+            Start::Rescan { why, from } => {
+                out.last_gap = Some(mark_gap(conn, data_dir, volume, why, data.id, from)?);
+                out.gaps += 1;
+            }
+            Start::Fresh { from } => {
+                usn::save_cursor(conn, volume, data.id, from)?;
+            }
+            Start::Forward { from } => {
+                let mut records: Vec<Record> = Vec::new();
+                let chunk = reader.chunk(from, wait_ms, |view| records.push(view.owned()))?;
+                let Some(chunk) = chunk else { continue };
+                if chunk.records == 0 {
+                    bail!("the journal gave an unreadable record at {from}; the cursor stays there");
+                }
+                let next = if chunk.skipped > 0 {
+                    chunk.last_usn
+                } else {
+                    chunk.next_usn
+                };
+                if next <= from {
+                    bail!("the journal gave a record we cannot read at {from}; the cursor stays there");
+                }
+                let cursor = Cursor {
+                    journal_id: data.id,
+                    next_usn: next,
+                };
+                let applied = {
+                    let mut lookup = |fid: &FileRef| reader.journal().path_of(fid);
+                    apply_batch(
+                        conn,
+                        volume,
+                        serial,
+                        cursor,
+                        &records,
+                        &mut lookup,
+                        &mut cache,
+                    )?
+                };
+                out.batches += 1;
+                out.records += applied.records as u64;
+                out.events += applied.events as u64;
+                on_batch(&applied);
+                if chunk.skipped > 0 {
+                    bail!("the journal gave a record we cannot read at {next}; the cursor stays before it");
+                }
+            }
+        }
+    }
+
+    Ok(out)
+}

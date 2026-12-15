@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use filex_core::{
-    db, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake,
+    db, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake, watch,
     Result as FResult,
 };
 use rusqlite::{Connection, OptionalExtension};
@@ -272,6 +272,97 @@ fn main() -> Result<()> {
             }
         }
 
+        "catchup" => {
+            let volume = journal_volume(rest);
+            let _lock = watch::claim(&data)
+                .context("another Filex watcher is running; stop it first")?;
+            let mut reader = usn::Reader::open(volume)?;
+            let started = std::time::Instant::now();
+            let up = watch::catch_up(&mut conn, &data, &mut reader, volume)?;
+            match up.start {
+                watch::Start::Forward { from } => println!("read forward from {from}"),
+                watch::Start::Fresh { from } => println!(
+                    "first run on {volume}: new changes start at {from}; a scan covers the past"
+                ),
+                watch::Start::Rescan { .. } => {}
+            }
+            if let Some(gap) = &up.gap {
+                println!("{gap}");
+            }
+            println!(
+                "{} records -> {} events: {} new, {} changed, {} gone; {} outside the watched folders, {} unnamed; {:.1} ms; cursor at {}",
+                up.applied.records,
+                up.applied.events,
+                up.applied.created,
+                up.applied.updated,
+                up.applied.deleted,
+                up.applied.outside,
+                up.applied.unresolved,
+                started.elapsed().as_secs_f64() * 1000.0,
+                up.applied.next_usn
+            );
+        }
+
+        "watch" => {
+            let volume = journal_volume(rest);
+            let once = rest.iter().any(|arg| arg == "--once");
+            let verbose = rest.iter().any(|arg| arg == "--verbose");
+            let seconds = number_after(rest, "--seconds");
+            let wait = number_after(rest, "--wait").unwrap_or(100).clamp(1, 5_000) as u32;
+            let _lock = watch::claim(&data)
+                .context("another Filex watcher is running; stop it first")?;
+            let mut reader = usn::Reader::open(volume)?;
+            let up = watch::catch_up(&mut conn, &data, &mut reader, volume)?;
+            if let Some(gap) = &up.gap {
+                println!("{gap}");
+            }
+            println!(
+                "watch {volume}: {} records caught up, cursor at {}",
+                up.applied.records, up.applied.next_usn
+            );
+            if !once {
+                let end = seconds.map(|seconds| {
+                    std::time::Instant::now() + std::time::Duration::from_secs(seconds as u64)
+                });
+                let stop = move || end.map(|at| std::time::Instant::now() >= at).unwrap_or(false);
+                let mut printed = std::time::Instant::now();
+                let mut totals = [0usize; 5];
+                let followed = watch::follow(
+                    &mut conn,
+                    &data,
+                    &mut reader,
+                    volume,
+                    wait,
+                    &stop,
+                    |applied| {
+                        totals[0] += applied.records;
+                        totals[1] += applied.events;
+                        totals[2] += applied.created;
+                        totals[3] += applied.updated;
+                        totals[4] += applied.deleted;
+                        if verbose {
+                            for (kind, path) in &applied.lines {
+                                println!("  {kind:<7} {path}");
+                            }
+                        } else if printed.elapsed() >= std::time::Duration::from_secs(1) {
+                            println!(
+                                "{} records -> {} events  +{} new  ~{} changed  -{} gone",
+                                totals[0], totals[1], totals[2], totals[3], totals[4]
+                            );
+                            printed = std::time::Instant::now();
+                        }
+                    },
+                )?;
+                if let Some(gap) = &followed.last_gap {
+                    println!("{gap}");
+                }
+                println!(
+                    "stopped: {} batches, {} records -> {} events, {} gaps named",
+                    followed.batches, totals[0], totals[1], followed.gaps
+                );
+            }
+        }
+
         "projects" => {
             for project in projects::all(&conn)? {
                 println!("{:>4}  {:<24} {}", project.id, project.name, project.root.display());
@@ -464,6 +555,9 @@ fn main() -> Result<()> {
                  journal [--tail N]       the NTFS change journal\n\
                  journal --read           catch up from the stored cursor\n\
                  journal --all            read the whole journal and time it (the cursor stays)\n\
+                 catchup                  catch up from the stored cursor, a gap walks the folders\n\
+                 watch [--once] [--verbose] [--seconds N] [--wait MS]\n\
+                                          live: journal changes become rows and ledger lines\n\
                  projects                 list projects\n\
                  timeline [n]             recent sessions\n\
                  resume [session id]      what was open then\n\

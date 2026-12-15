@@ -316,7 +316,7 @@ Test: `Filex.exe`, release build, lean profile (§17), reading a real database o
 | Process start to window open | 211 ms | — |
 | Process start to first frame | 214 ms | — |
 | Memory, window open | 60.5 MB working set, 68 MB private | `memory.window_mb` |
-| `Filex.exe` on disk | 9.16 MB | — |
+| `Filex.exe` on disk | 9.4 MB | — |
 | `filexd.exe` on disk | 2.09 MB | — |
 
 The important number: 18 rows and 100,000 rows cost the same memory, about 60 MB. The rows are almost free. **The fixed cost is the GPU renderer and the font atlas.** So the list can grow and memory will not follow it.
@@ -393,7 +393,7 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | Free the GPU renderer when the window closes | the window holds about 60 MB; the tray should hold far less | to test |
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | to do |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.16 MB with the UI inside | done |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | to do (v0.1) |

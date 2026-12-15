@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     blob_hash   TEXT,
     reason      TEXT
 );
+CREATE INDEX IF NOT EXISTS snapshots_file ON snapshots(file_id);
 
 CREATE TABLE IF NOT EXISTS wake (
     id          INTEGER PRIMARY KEY,

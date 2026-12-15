@@ -19,19 +19,19 @@ Where the code stands today, so the plan starts from the truth:
 | Part | State on 14 Dec 2026 |
 |---|---|
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
-| CLI `filexd` | built: scan, journal, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
+| CLI `filexd` | built: scan, journal, catchup, watch, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
 | GPUI window | built: reads the index, draws a virtualised Timeline, 199 ms cold start |
-| Tests | 23, all pass |
-| Live watcher | missing |
+| Tests | 35, all pass |
+| Live watcher | built: `filexd watch`, journal into rows and ledger |
 | Open events and real session length | missing |
 | Tray, global hotkey, single instance | missing |
 | Pause and Resume as a state | missing |
 | Watch roots and exclusions | missing: the window says "run filexd scan" |
 | Six screens | 1 of 6 (Today, read only, no Wake) |
 | Undo in the UI | missing (engine undo for move only) |
-| Catch-up after downtime | missing |
+| Catch-up after downtime | built: the stored cursor, a wrapped or recreated journal, and a backward cursor; W11 adds the nightly check |
 | Scheduler for hourly and nightly jobs | missing |
-| Speed guard | built: `filex-bench make`, `scan`, `search`, `gate` |
+| Speed guard | built: `filex-bench make`, `scan`, `search`, `watch`, `gate` |
 
 ---
 
@@ -83,7 +83,7 @@ filex-bench gate                                    # compare to budgets.toml, e
 
 Output is one JSON line per measure. That line is committed, so a trend is visible in git.
 
-Built in W1: `make`, `scan`, `search`, `gate`. The rest arrive with their weeks: watch in W2, timeline in W7, rank in W10.
+Built: `make`, `scan`, `search` and `gate` in W1; `watch` in W2. The rest arrive with their weeks: timeline in W7, rank in W10.
 
 ### 2.3 The ritual
 
@@ -194,13 +194,14 @@ Every week has an hour estimate. If a week needs more than 20 H, a whole task mo
   **no name**; and a read must start on a record boundary (error 87 otherwise). So W2 names
   a change from `OpenFileById` when the file still exists, and from the path cache when it is gone.
 
-#### W2 — 21–27 Dec · 20 H · records become facts
-- [ ] FRN to path cache: parent chain walk, cached directory names, invalidate on rename. This is the only name source for a deleted file, and for any file when the journal is read without admin. (6 H)
-- [ ] Map reason masks to kinds: `write`, `move`, `delete`, `rename`, `create`. (3 H)
-- [ ] Coalesce bursts: one event per file per 200 ms, on a fixed ring. (4 H)
-- [ ] Write event, file row and ledger line in one transaction. (4 H)
-- [ ] Tests: a 3,000 file copy, a 500 file delete, a rename that follows a move. (3 H)
-- Check: after a copy and a delete, `filexd log` shows the right kinds and nothing is missing.
+#### W2 — 21–27 Dec · 20 H · records become facts — done
+- [x] FRN to path cache: parent chain walk, cached directory names, invalidate on rename. This is the only name source for a deleted file, and for any file when the journal is read without admin. (6 H)
+- [x] Map reason masks to kinds: `write`, `move`, `delete`, `rename`, `create`. (3 H)
+- [x] Coalesce bursts: one event per file per read, from a fixed 8,192 slot ring. Twenty writes to one file in one read become one line. (4 H)
+- [x] Write event, file row and ledger line in one transaction, with the cursor. (4 H)
+- [x] Tests: a 3,000 file copy, a 500 file delete, a rename that follows a move, a folder rename, and a gap after a wrap. (3 H)
+- Check: after a copy and a delete, `filexd log` shows the right kinds and nothing is missing. **Met: 300 creates and 50 deletes with no missing row. `filex-bench watch`: 4,000 files, 0 lost, 0.9 ms to the ledger.**
+- Learned: this volume also writes 64-byte V4 extent records. A reader that asks for V2–V3 only gets gaps in the USNs. The parser now reads V2, V3 and V4, and walks a buffer by record length.
 
 #### W3 — 28 Dec – 3 Jan · 18 H · roots, gaps, fallback
 - [ ] First-run root chooser and an exclusion list, stored in `meta`. This closes a spec gap: today the window has no way to say which folders are watched. (5 H)

@@ -11,7 +11,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 |---|---|---|---|---|---|---|---|---|
 | W0 | 2026-12-14 | 199 ms (3 runs) | 60.5 MB (18 rows) / 61 MB (100k rows) | not built | not built | not built | 9.16 MB | release, LTO fat, 1 CGU, panic=abort, strip |
 | W1 | 2026-12-14 | — (no UI change) | — | not built | 13.3 ms p95 | 12.8 s cold / 3.2 s warm | 9.16 MB | journal 28.5M records/s; `filex-bench` built early; gate 7 of 7 |
-| W2 | — | — | — | — | — | — | — | |
+| W2 | 2026-12-15 | — (no UI change) | — | not built | 20.5 ms p95 | 30.1 s cold / 3.45 s warm | 9.4 MB | watch: 0 lost in 4,000, 0.6 ms to ledger; gate 10 of 10, three runs |
 | W3 | — | — | — | — | — | — | — | |
 | W4 | — | — | — | — | — | — | — | gate 1 |
 | W5 | — | — | — | — | — | — | — | |
@@ -83,6 +83,26 @@ Four facts from W1:
 3. **A read must start on a record boundary.** A start USN in the middle of a record fails with error 87. A USN is a byte offset, so a record carries the offset it sits at, and that is how the parser lines a buffer up again. The tail reads from the first record: 13 ms for 32 MB.
 4. **The volume handle is the root folder, not the device path.** With a normal user token, `\\.\C:` plus `FILE_TRAVERSE` returns error 123 on this build; `C:\` with backup semantics works for both the journal read and `OpenFileById`.
 
+## W2 detail — 15 December 2026
+
+Machine: this PC, release build. The journal work ran on `C:` while builds ran.
+
+| Measure | Value | How |
+|---|---|---|
+| Watch, 4,000 file copy | 4,500 events, 0 lost; 626 ms to write, 876 ms to drain | `filex-bench watch` |
+| Change on disk to ledger line | 0.8 and 0.9 ms over two runs | same, one file at a time |
+| Deletes, 500 of 4,000 | 0 lost, every row marked gone | same |
+| Whole journal, 297,649 records | 35.8 ms, 8.3M records/s, 0 skipped | `filexd journal --all` |
+| Live watch: 300 files, then 50 deletes | 300 rows, 50 gone, 0 missing | `filexd watch --seconds 15` |
+| Gap after a wrap | 1 of 1 folders walked, 251 files, one `gap` line | cursor pushed below the journal, `filexd catchup` |
+| Gate | 10 checks, 0 failed | `filex-bench gate` |
+
+Three facts from W2:
+
+1. **V4 records exist on this volume.** The first live run stopped on a record it could not read. The journal offers versions 2 to 4; a read that asks for 2 to 3 gets no V4 records, and Windows leaves their bytes out of the stream, so the USNs jump. A parser that demanded a contiguous USN failed. It now reads V2, V3 and V4, and walks a buffer by record length, not by a guessed offset.
+2. **The cold scan is slower under load.** The gate run took 26.6 s, against 12.5 to 14.8 s in W1 on a quiet disk. The same code ran; a release build and the watch bench were running with it. Two later runs took 29.2 and 30.1 s, and search p95 moved from 13.7 to 17.4 and 20.5 ms. No search code changed. The budgets of 180 s and 50 ms have room.
+3. **The cursor never passes a record it did not store.** File row, event and cursor commit in one transaction. On a gap the root walk comes first, then the `gap` line, then the new cursor.
+
 ## W1 bench detail — 14 December 2026
 
 `filex-bench` was planned for W5 and built in W1, because the first scan found a bug.
@@ -111,3 +131,5 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-14: the tray budget is **35 MB**, one number, in `bench/budgets.toml`. 12 MB is a stretch goal, not a gate. Reason: W0 showed the renderer is the 60 MB floor, so a window that closes must release it. W4 spiked whether that is possible; the answer is logged here when it lands.
 - 2026-12-14: new budget `[journal] read_records_per_s = 1,000,000`. Reason: W1 measured 28.5M records/s on a warm cache and the number must not regress in silence. The floor sits 28 times lower than the measurement, because a cold disk and a smaller page cache are not regressions.
 - 2026-12-14: new budget `[search] hits_per_query = 40`. Reason: the gate could go green with an empty search table, because a search that finds nothing is fast. The bench asks for 50 hits and the corpus returns 50 every time, so 40 catches a broken index and keeps room for a query that matches fewer files.
+- 2026-12-15: new budget `[watch] burst_files = 4000`. Reason: the gate now checks lost events on a copy, and the copy needs a size in the one place numbers live. 4,000 is the number ROADMAP §2.2 and DESIGN name. The bench deletes one in eight after the copy and checks those rows too. Measured: 0 lost, 0.9 ms to the ledger.
+- 2026-12-15: no number changed. The journal floor of 1M records/s held at 8.3M on a busy disk, over a full 297,649 record read.

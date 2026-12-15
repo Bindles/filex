@@ -4,14 +4,14 @@
 //! Every measure is one JSON line on stdout. Notes go to stderr, so
 //! `filex-bench gate >> bench/results.jsonl` keeps only the numbers.
 //!
-//! Built now: `make`, `scan`, `search`, `gate`.
-//! The other commands in the plan arrive with their weeks: watch in W2,
-//! timeline in W7, rank in W10.
+//! Built: `make`, `scan`, `search`, `watch`, `gate`.
+//! The other commands in the plan arrive with their weeks: timeline in W7,
+//! rank in W10.
 
 use anyhow::{bail, Context, Result};
-use filex_core::{db, index, timeline};
+use filex_core::{db, index, timeline, usn, watch};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,6 +56,7 @@ fn main() -> ExitCode {
         "make" => parse(rest).and_then(|opts| cmd_make(&opts)),
         "scan" => parse(rest).and_then(|opts| cmd_scan(&opts)),
         "search" => parse(rest).and_then(|opts| cmd_search(&opts)),
+        "watch" => parse(rest).and_then(|opts| cmd_watch(&opts)),
         "gate" => parse(rest).and_then(|opts| cmd_gate(&opts)),
         "help" | "--help" | "-h" => {
             help();
@@ -84,6 +85,7 @@ fn help() {
   make   [--files 100000] [--projects 300]   build the test corpus, once
   scan                                      time a cold and a warm scan
   search [--queries 500]                    time the search, p50 and p95
+  watch [--files 4000]                      write a burst, read it back, time the ledger
   gate                                      measure, compare to the budgets, exit 1 on a miss
 
   --home <folder>      where the corpus and its index live (default: Filex data folder / bench)
@@ -521,6 +523,232 @@ fn cmd_search(opts: &Opts) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+// ------------------------------------------------------------------- watch ---
+
+struct WatchResult {
+    files: usize,
+    events: usize,
+    lost: usize,
+    deleted: usize,
+    delete_lost: usize,
+    burst_ms: f64,
+    drain_ms: f64,
+    ledger_ms: f64,
+}
+
+fn volume_of(path: &Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if chars.next() == Some(':') && first.is_ascii_alphabetic() {
+        Some(first.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn watch_json(watch: &WatchResult) -> serde_json::Value {
+    json!({
+        "measure": "watch",
+        "files": watch.files,
+        "events": watch.events,
+        "lost": watch.lost,
+        "deleted": watch.deleted,
+        "delete_lost": watch.delete_lost,
+        "burst_ms": round(watch.burst_ms, 1),
+        "drain_ms": round(watch.drain_ms, 1),
+        "to_ledger_ms": round(watch.ledger_ms, 1),
+    })
+}
+
+/// Writes a burst of files, reads the journal back, and checks that every file
+/// in the burst has a line. Then deletes one in eight and checks the rows.
+fn measure_watch(home: &Path, files: usize) -> Result<WatchResult> {
+    let burst = home.join("burst");
+    if burst.exists() {
+        std::fs::remove_dir_all(&burst)
+            .with_context(|| format!("clear {}", burst.display()))?;
+    }
+    std::fs::create_dir_all(&burst).context("make the burst folder")?;
+
+    let db_file = home.join("watch.db");
+    remove_index(&db_file)?;
+    let data_dir = home.join("data");
+    let mut conn = db::open(&db_file)?;
+    // A scan of the burst folder puts it in `meta`, and that list is the scope
+    // the watcher keeps changes inside. An empty folder is the whole cost.
+    index::scan(
+        &mut conn,
+        &burst,
+        &data_dir,
+        filex_core::default_budget(&burst),
+    )?;
+
+    let volume = volume_of(home).with_context(|| {
+        format!(
+            "{} has no drive letter, so the change journal cannot be read",
+            home.display()
+        )
+    })?;
+    let mut reader = usn::Reader::open(volume)?;
+    let serial = reader.serial();
+    let mut at = reader.refresh()?.next_usn;
+
+    let mut dirs = Vec::with_capacity(40);
+    for number in 0..40 {
+        let dir = burst.join(format!("d{number:02}"));
+        std::fs::create_dir_all(&dir)?;
+        dirs.push(dir);
+    }
+
+    let started = Instant::now();
+    let mut paths = Vec::with_capacity(files);
+    for file in 0..files {
+        let path = dirs[file % dirs.len()].join(format!("f-{file:05}.txt"));
+        std::fs::write(&path, b"burst line\n")
+            .with_context(|| format!("write {}", path.display()))?;
+        paths.push(path);
+    }
+    let burst_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let until = reader.refresh()?.next_usn;
+    let drain = Instant::now();
+    let applied = watch::apply_from(
+        &mut conn,
+        &mut reader,
+        volume,
+        serial,
+        at,
+        until,
+        |_| {},
+    )?;
+    let drain_ms = drain.elapsed().as_secs_f64() * 1000.0;
+    at = until;
+
+    // Every path in the burst needs a ledger line, not just a row.
+    let mut seen: HashSet<String> = HashSet::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT path FROM events WHERE source = 'journal' AND path IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            seen.insert(row?.to_lowercase());
+        }
+    }
+    let lost = paths
+        .iter()
+        .filter(|path| !seen.contains(&path.to_string_lossy().to_lowercase()))
+        .count();
+
+    let mut removed = Vec::new();
+    for (number, path) in paths.iter().enumerate() {
+        if number % 8 == 0 {
+            std::fs::remove_file(path)
+                .with_context(|| format!("remove {}", path.display()))?;
+            removed.push(path.clone());
+        }
+    }
+
+    let until = reader.refresh()?.next_usn;
+    let deleted = watch::apply_from(
+        &mut conn,
+        &mut reader,
+        volume,
+        serial,
+        at,
+        until,
+        |_| {},
+    )?;
+    at = until;
+
+    let mut gone: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT path, missing FROM files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (path, missing) = row?;
+            gone.insert(path.to_lowercase(), missing);
+        }
+    }
+    let delete_lost = removed
+        .iter()
+        .filter(|path| {
+            gone.get(&path.to_string_lossy().to_lowercase())
+                .map(|missing| *missing == 0)
+                .unwrap_or(true)
+        })
+        .count();
+
+    // One file, from the write to its ledger line, as a person feels it.
+    let probe = burst.join("probe.txt");
+    let started = Instant::now();
+    std::fs::write(&probe, b"probe\n").context("write the probe")?;
+    let mut ledger_ms = -1.0f64;
+    while started.elapsed() < Duration::from_secs(2) {
+        let end = reader.refresh()?.next_usn;
+        if end > at {
+            let _ = watch::apply_from(
+                &mut conn,
+                &mut reader,
+                volume,
+                serial,
+                at,
+                end,
+                |_| {},
+            )?;
+            at = end;
+        }
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT path FROM events WHERE source = 'journal' ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        if last
+            .map(|path| path.to_lowercase().ends_with("probe.txt"))
+            .unwrap_or(false)
+        {
+            ledger_ms = started.elapsed().as_secs_f64() * 1000.0;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    Ok(WatchResult {
+        files,
+        events: applied.events + deleted.events,
+        lost,
+        deleted: removed.len(),
+        delete_lost,
+        burst_ms,
+        drain_ms,
+        ledger_ms,
+    })
+}
+
+fn cmd_watch(opts: &Opts) -> Result<ExitCode> {
+    opts.only(&["--files", "--home"])?;
+    let files = opts.files.unwrap_or(4_000).max(16);
+    let home = opts.home();
+    std::fs::create_dir_all(&home).context("make the bench folder")?;
+    let watch = measure_watch(&home, files)?;
+    println!("{}", watch_json(&watch));
+    eprintln!(
+        "{} files in {:.0} ms; {} events, {} lost; {} deletes, {} lost; one change to the ledger in {:.1} ms",
+        watch.files,
+        watch.burst_ms,
+        watch.events,
+        watch.lost,
+        watch.deleted,
+        watch.delete_lost,
+        watch.ledger_ms
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 // ----------------------------------------------------------------- budgets ---
 
 struct Budgets {
@@ -670,6 +898,9 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
     let max_p95 = budgets.need("search.p95_ms")?;
     let min_hits = budgets.need("search.hits_per_query")?;
     let max_binary = budgets.need("build.binary_mb")?;
+    let burst = budgets.need("watch.burst_files")? as usize;
+    let max_lost = budgets.need("watch.lost_events")?;
+    let max_ledger = budgets.need("watch.change_to_ledger_ms")?;
     let binary = binary_mb().context(
         "Filex.exe is not next to filex-bench, so the binary budget cannot be checked: run `cargo build --release`",
     )?;
@@ -686,6 +917,9 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
     let search = measure_search(&db_file, 500)?;
     println!("{}", search_json(&search));
 
+    let watch = measure_watch(&home, burst)?;
+    println!("{}", watch_json(&watch));
+
     let hits_each = search.hits as f64 / search.queries.max(1) as f64;
     let checks = vec![
         Check::at_most("scan cold", cold.ms / 1000.0, max_scan_seconds, "s"),
@@ -697,6 +931,10 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
         // A search that finds nothing must not pass on speed alone.
         Check::at_least("search hits", hits_each, min_hits, ""),
         Check::at_most("binary", binary, max_binary, "MB"),
+        // A copy that loses one file is a broken promise.
+        Check::at_most("watch lost", watch.lost as f64, max_lost, ""),
+        Check::at_most("watch deleted", watch.delete_lost as f64, max_lost, ""),
+        Check::at_most("watch ledger", watch.ledger_ms, max_ledger, "ms"),
     ];
     println!("{}", json!({"measure": "binary", "mb": round(binary, 2)}));
 
@@ -709,7 +947,7 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
         checks.len(),
         failed
     );
-    eprintln!("  not measured here: start, timeline (W7), watch (W2), journal (filexd times it), memory and cpu (W4)");
+    eprintln!("  not measured here: start, timeline (W7), journal (filexd times it), memory and cpu (W4)");
 
     println!(
         "{}",

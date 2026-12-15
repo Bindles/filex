@@ -194,11 +194,47 @@ impl Render for Filex {
     }
 }
 
+/// Filex watches while it runs. The window still reads its rows at open; the
+/// live list is W7. The index is current the moment a change lands.
+fn start_watcher() {
+    std::thread::spawn(|| {
+        let data = filex_core::data_dir();
+        // A second watcher on the same cursor would write every change twice.
+        let Some(_lock) = filex_core::watch::claim(&data) else {
+            return;
+        };
+        let Ok(mut conn) = filex_core::db::open(&db_path()) else {
+            return;
+        };
+        let volume = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|drive| drive.chars().next())
+            .unwrap_or('C')
+            .to_ascii_uppercase();
+        let Ok(mut reader) = filex_core::usn::Reader::open(volume) else {
+            return;
+        };
+        if filex_core::watch::catch_up(&mut conn, &data, &mut reader, volume).is_err() {
+            return;
+        }
+        let _ = filex_core::watch::follow(
+            &mut conn,
+            &data,
+            &mut reader,
+            volume,
+            100,
+            &|| false,
+            |_| {},
+        );
+    });
+}
+
 fn main() {
     let started = Instant::now();
     // One read, before the window exists.
     let (rows, total) = load();
     println!("load_ms={}", started.elapsed().as_millis());
+    start_watcher();
 
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(980.0), px(640.0)), cx);

@@ -132,6 +132,8 @@ pub struct RecordView<'a> {
     pub parent: FileRef,
     pub ts: i64,
     pub reason: u32,
+    /// The Windows file attributes. Bit 0x10 says folder, not file.
+    pub attributes: u32,
     pub version: u16,
     name: &'a [u8],
 }
@@ -160,6 +162,7 @@ impl RecordView<'_> {
             parent: self.parent,
             ts: self.ts,
             reason: self.reason,
+            attributes: self.attributes,
             version: self.version,
             name: self.name(),
         }
@@ -209,6 +212,7 @@ pub struct Record {
     pub parent: FileRef,
     pub ts: i64,
     pub reason: u32,
+    pub attributes: u32,
     pub version: u16,
     pub name: String,
 }
@@ -228,6 +232,8 @@ impl Record {
 pub struct ParseReport {
     /// The USN to start the next read at.
     pub next_usn: i64,
+    /// The USN just after the last whole record this read took.
+    pub last_usn: i64,
     pub records: u32,
     /// A record that did not fit or did not make sense. Always zero on a read
     /// that starts on a record boundary.
@@ -236,28 +242,43 @@ pub struct ParseReport {
 
 /// Reads a buffer of records and calls `visit` for each one.
 ///
-/// The buffer starts with the next USN as an 8-byte number, then the records.
-/// `base_usn` is the USN of byte zero. The first record is found by its own
-/// USN, so a read that starts in the middle of a record loses nothing but the
-/// partial record before the first whole one.
+/// The buffer starts with the next USN as an 8-byte number, then the records,
+/// back to back. So the read walks the records by their own length. It does not
+/// demand that a USN be contiguous: this volume also writes 64-byte V4 records,
+/// and Windows leaves their space out of the stream, so a gap in the numbers is
+/// normal and not a hole.
+///
+/// If the first record does not read, the read started in the middle of one,
+/// and `align` finds the first whole record by its USN.
 pub fn parse<F>(buffer: &[u8], base_usn: i64, mut visit: F) -> ParseReport
 where
     F: FnMut(RecordView<'_>),
 {
-    let mut report = ParseReport::default();
+    let mut report = ParseReport {
+        next_usn: base_usn,
+        last_usn: base_usn,
+        ..ParseReport::default()
+    };
     if buffer.len() < 16 {
         return report;
     }
     report.next_usn = i64::from_le_bytes(buffer[0..8].try_into().unwrap());
-    let Some(mut at) = align(buffer, base_usn) else {
-        report.skipped = 1;
-        return report;
-    };
+    let mut at = 8;
+    if record_at(buffer, at).is_none() {
+        match align(buffer, base_usn) {
+            Some(found) => at = found,
+            None => {
+                report.skipped = 1;
+                return report;
+            }
+        }
+    }
     while at + 8 <= buffer.len() {
         let Some((record, length)) = record_at(buffer, at) else {
             report.skipped += 1;
             break;
         };
+        report.last_usn = record.usn + length as i64;
         visit(record);
         report.records += 1;
         at += length;
@@ -289,6 +310,9 @@ fn record_at(buffer: &[u8], at: usize) -> Option<(RecordView<'_>, usize)> {
     let fixed = match version {
         2 => 60,
         3 => 76,
+        // A V4 record names file extents, not a file. It has a number, a reason
+        // and no name or time. It still belongs in the ledger.
+        4 => 64,
         _ => return None,
     };
     if length < fixed || length > 64 * 1024 {
@@ -297,7 +321,7 @@ fn record_at(buffer: &[u8], at: usize) -> Option<(RecordView<'_>, usize)> {
     let record = buffer.get(at..at + length)?;
     let number = |at: usize| u64::from_le_bytes(record[at..at + 8].try_into().unwrap());
 
-    let (fid, parent, usn_at, time_at, reason_at, name_len_at, name_at) = match version {
+    let (fid, parent, usn_at, time_at, reason_at, attrs_at, name_len_at, name_at) = match version {
         2 => (
             FileRef {
                 low: number(8),
@@ -310,10 +334,11 @@ fn record_at(buffer: &[u8], at: usize) -> Option<(RecordView<'_>, usize)> {
             24,
             32,
             40,
+            52,
             56,
             58,
         ),
-        _ => (
+        3 => (
             FileRef {
                 low: number(8),
                 high: number(16),
@@ -325,26 +350,58 @@ fn record_at(buffer: &[u8], at: usize) -> Option<(RecordView<'_>, usize)> {
             40,
             48,
             56,
+            68,
             72,
             74,
         ),
+        _ => (
+            FileRef {
+                low: number(8),
+                high: number(16),
+            },
+            FileRef {
+                low: number(24),
+                high: number(32),
+            },
+            40,
+            40,
+            48,
+            60,
+            60,
+            60,
+        ),
     };
 
-    let name_len = u16::from_le_bytes(record[name_len_at..name_len_at + 2].try_into().unwrap())
-        as usize;
-    let name_off =
-        u16::from_le_bytes(record[name_at..name_at + 2].try_into().unwrap()) as usize;
-    if name_len % 2 != 0 || name_off < fixed || name_off + name_len > length {
-        return None;
-    }
+    // A V4 record has no name; its last field is the extent list.
+    let (name_len, name_off) = if version == 4 {
+        (0usize, fixed)
+    } else {
+        let len = u16::from_le_bytes(record[name_len_at..name_len_at + 2].try_into().unwrap())
+            as usize;
+        let off = u16::from_le_bytes(record[name_at..name_at + 2].try_into().unwrap()) as usize;
+        if len % 2 != 0 || off < fixed || off + len > length {
+            return None;
+        }
+        (len, off)
+    };
 
     let file_time = number(time_at) as i64 / 10_000_000;
+    let known_time = version != 4;
     let view = RecordView {
         usn: number(usn_at) as i64,
         fid,
         parent,
-        ts: file_time.saturating_sub(FILETIME_UNIX),
+        ts: if known_time {
+            file_time.saturating_sub(FILETIME_UNIX)
+        } else {
+            0
+        },
         reason: u32::from_le_bytes(record[reason_at..reason_at + 4].try_into().unwrap()),
+        attributes: if known_time {
+            u32::from_le_bytes(record[attrs_at..attrs_at + 4].try_into().unwrap())
+        } else {
+            0
+        },
         version,
         name: &record[name_off..name_off + name_len],
     };
@@ -398,6 +455,17 @@ pub struct Walk {
     pub bytes: u64,
     /// The first place the walk did not read cleanly. Store this, never beyond it.
     pub end_usn: i64,
+}
+
+/// One read for the live watcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Chunk {
+    pub records: u32,
+    pub skipped: u32,
+    pub bytes: u64,
+    pub next_usn: i64,
+    /// Where the last whole record ends. The only safe cursor after a skip.
+    pub last_usn: i64,
 }
 
 /// A journal handle plus one reusable buffer.
@@ -472,6 +540,44 @@ impl Reader {
             cursor = report.next_usn;
         }
         Ok(walk)
+    }
+
+    /// Asks Windows again for the journal id and the end. A live read needs
+    /// this, because the journal moves while the process runs.
+    pub fn refresh(&mut self) -> Result<JournalData> {
+        let data = self.journal.query()?;
+        self.data = data;
+        Ok(data)
+    }
+
+    /// One read, for the live watcher. Waits up to `wait_ms` for the first
+    /// record, so an idle Filex costs no CPU. `None` means nothing is new.
+    ///
+    /// The records borrow the buffer, so the caller copies what it keeps.
+    pub fn chunk<F>(&mut self, start: i64, wait_ms: u32, mut visit: F) -> Result<Option<Chunk>>
+    where
+        F: FnMut(RecordView<'_>),
+    {
+        let Reader {
+            journal,
+            data,
+            buffer,
+        } = self;
+        let bytes = journal.read_timed(start, data.id, buffer, wait_ms)?;
+        if bytes < 8 {
+            return Ok(None);
+        }
+        let report = parse(&buffer[..bytes], start, &mut visit);
+        if report.records == 0 && report.skipped == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Chunk {
+            records: report.records,
+            skipped: report.skipped,
+            bytes: bytes as u64,
+            next_usn: report.next_usn,
+            last_usn: report.last_usn,
+        }))
     }
 
     /// The last `want` changes, newest last.
@@ -718,39 +824,61 @@ mod platform {
 
         /// One read. Returns the bytes written; fewer than 8 means nothing.
         pub fn read(&self, start: i64, journal_id: u64, buffer: &mut [u8]) -> Result<usize> {
+            self.read_timed(start, journal_id, buffer, 0)
+        }
+
+        /// One read that can wait for new records. Windows returns after the
+        /// timeout when the journal has nothing. A short wait keeps an idle
+        /// watcher at no CPU and still puts a change in the ledger in a few ms.
+        pub fn read_timed(
+            &self,
+            start: i64,
+            journal_id: u64,
+            buffer: &mut [u8],
+            wait_ms: u32,
+        ) -> Result<usize> {
             let mut input = ReadUsnData {
                 start_usn: start,
                 reason_mask: u32::MAX,
                 return_only_on_close: 0,
-                timeout: 0,
-                bytes_to_wait_for: 0,
+                timeout: wait_ms as u64,
+                bytes_to_wait_for: if wait_ms > 0 { 1 } else { 0 },
                 journal_id,
                 min_major: 2,
-                max_major: 3,
+                max_major: 4,
             };
-            let code = if self.privileged {
+            let ioctl = if self.privileged {
                 FSCTL_READ_USN_JOURNAL
             } else {
                 FSCTL_READ_UNPRIVILEGED_USN_JOURNAL
             };
-            let mut got = 0u32;
-            let ok = unsafe {
-                DeviceIoControl(
-                    self.handle,
-                    code,
-                    &mut input as *mut ReadUsnData as *mut c_void,
-                    std::mem::size_of::<ReadUsnData>() as u32,
-                    buffer.as_mut_ptr() as *mut c_void,
-                    buffer.len() as u32,
-                    &mut got,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
+            for attempt in 0..2 {
+                let mut got = 0u32;
+                let ok = unsafe {
+                    DeviceIoControl(
+                        self.handle,
+                        ioctl,
+                        &mut input as *mut ReadUsnData as *mut c_void,
+                        std::mem::size_of::<ReadUsnData>() as u32,
+                        buffer.as_mut_ptr() as *mut c_void,
+                        buffer.len() as u32,
+                        &mut got,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok != 0 {
+                    return Ok(got as usize);
+                }
                 let code = unsafe { GetLastError() };
+                // Error 87 means this volume refuses a wait. Poll instead.
+                if attempt == 0 && wait_ms > 0 && code == 87 {
+                    input.timeout = 0;
+                    input.bytes_to_wait_for = 0;
+                    continue;
+                }
                 return Err(last_error(code, "read the change journal"));
             }
-            Ok(got as usize)
+            Ok(0)
         }
 
         /// The full path of a file that still exists, from its number alone.
@@ -858,6 +986,16 @@ impl Journal {
         Err(anyhow!("the NTFS change journal needs Windows"))
     }
 
+    pub fn read_timed(
+        &self,
+        _start: i64,
+        _journal_id: u64,
+        _buffer: &mut [u8],
+        _wait_ms: u32,
+    ) -> Result<usize> {
+        Err(anyhow!("the NTFS change journal needs Windows"))
+    }
+
     pub fn path_of(&self, _fid: &FileRef) -> Option<String> {
         None
     }
@@ -958,6 +1096,63 @@ mod tests {
         assert_eq!(kind, "create");
         assert!(reasons.contains("FILE_CREATE"));
         assert!(reasons.contains("CLOSE"));
+    }
+
+    #[test]
+    fn v4_extent_record_parses_without_a_name() {
+        // A 64-byte V4 record: number, parent, reason, no name and no time.
+        let usn = 300i64;
+        let mut record = vec![0u8; 64];
+        record[0..4].copy_from_slice(&64u32.to_le_bytes());
+        record[4..6].copy_from_slice(&4u16.to_le_bytes());
+        record[8..16].copy_from_slice(&0x2fu64.to_le_bytes());
+        record[24..32].copy_from_slice(&0x99u64.to_le_bytes());
+        record[40..48].copy_from_slice(&usn.to_le_bytes());
+        record[48..52].copy_from_slice(&REASON_DATA_OVERWRITE.to_le_bytes());
+
+        let later = v2(
+            364,
+            0x2f,
+            0x99,
+            file_time(1_802_000_000),
+            REASON_DATA_EXTEND,
+            "after.txt",
+        );
+        let end = 364 + later.len() as i64;
+        let bytes = buffer(end, &[record, later.clone()]);
+        let mut seen = Vec::new();
+        let report = parse(&bytes, 300, |view| {
+            seen.push((view.version, view.name(), view.ts, view.kind()));
+        });
+
+        // One V4 record must not hide the V2 record behind it.
+        assert_eq!(report.records, 2);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.last_usn, end);
+        assert_eq!(seen[0], (4, String::new(), 0, "write"));
+        assert_eq!(seen[1].3, "write");
+        assert_eq!(seen[1].1, "after.txt");
+    }
+
+    #[test]
+    fn a_usn_gap_is_not_a_hole() {
+        // Windows leaves V4 space out of the stream, so the next record's USN
+        // is not the one a base plus offset would predict.
+        let first = v2(100, 1, 2, file_time(1_802_000_000), REASON_FILE_CREATE, "a.txt");
+        let second = v2(
+            100 + first.len() as i64 + 40,
+            3,
+            2,
+            file_time(1_802_000_001),
+            REASON_DATA_EXTEND,
+            "b.txt",
+        );
+        let bytes = buffer(9_999, &[first, second]);
+        let mut names = Vec::new();
+        let report = parse(&bytes, 100, |view| names.push(view.name()));
+        assert_eq!(report.records, 2, "a gap in USNs is normal");
+        assert_eq!(report.skipped, 0);
+        assert_eq!(names, vec!["a.txt", "b.txt"]);
     }
 
     #[test]

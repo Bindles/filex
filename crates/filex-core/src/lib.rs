@@ -15,6 +15,7 @@ pub mod snapshots;
 pub mod timeline;
 pub mod usn;
 pub mod wake;
+pub mod watch;
 
 pub type Result<T> = anyhow::Result<T>;
 

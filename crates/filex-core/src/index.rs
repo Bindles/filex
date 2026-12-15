@@ -26,7 +26,7 @@ const TEXT_EXT: &[&str] = &[
 
 const BODY_LIMIT: u64 = 32 * 1024;
 
-fn skip_dir(name: &str) -> bool {
+pub(crate) fn skip_dir(name: &str) -> bool {
     matches!(
         name,
         "node_modules" | "target" | "dist" | ".git" | "AppData" | "$RECYCLE.BIN"
@@ -51,7 +51,7 @@ fn hash_file(path: &Path, size: u64) -> Option<String> {
     Some(format!("{:x}", hasher.finalize()))
 }
 
-fn read_body(path: &Path) -> Option<String> {
+pub(crate) fn read_body(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     file.by_ref().take(BODY_LIMIT).read_to_end(&mut buf).ok()?;
@@ -60,7 +60,7 @@ fn read_body(path: &Path) -> Option<String> {
 
 /// The search table is keyed by file id, so one row is one file. A lookup by
 /// path would scan the whole table, which is far too slow at 100,000 files.
-fn index_fts(conn: &Connection, file_id: i64, path: &str, body: &str) -> Result<()> {
+pub(crate) fn index_fts(conn: &Connection, file_id: i64, path: &str, body: &str) -> Result<()> {
     conn.execute("DELETE FROM files_fts WHERE rowid = ?1", params![file_id])?;
     conn.execute(
         "INSERT INTO files_fts(rowid, path, body) VALUES (?1, ?2, ?3)",
@@ -69,7 +69,11 @@ fn index_fts(conn: &Connection, file_id: i64, path: &str, body: &str) -> Result<
     Ok(())
 }
 
-fn add_event(
+pub(crate) fn is_text(ext: &str) -> bool {
+    TEXT_EXT.contains(&ext)
+}
+
+pub(crate) fn add_event(
     conn: &Connection,
     ts: i64,
     kind: &str,
@@ -90,15 +94,51 @@ fn add_event(
 /// One separator on Windows, so a scan of `C:/x` and a scan of `C:\x` are the
 /// same scan. Without this the path strings differ, and a scan reports every
 /// file as moved when only the slashes changed.
+///
+/// The drive letter is upper case for the same reason: the journal writes
+/// `C:\x`, and `c:\x` would be a second row for one file.
 fn plain(path: &Path) -> std::path::PathBuf {
     #[cfg(windows)]
     {
-        std::path::PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+        let text = path.to_string_lossy().replace('/', "\\");
+        let mut chars: Vec<char> = text.chars().collect();
+        if chars.len() >= 2 && chars[0].is_ascii_lowercase() && chars[1] == ':' {
+            chars[0] = chars[0].to_ascii_uppercase();
+        }
+        std::path::PathBuf::from(chars.into_iter().collect::<String>())
     }
     #[cfg(not(windows))]
     {
         path.to_path_buf()
     }
+}
+
+/// The folders a scan has covered. The watcher keeps changes inside them.
+/// First run chooser and exclusions are W3; this is the list behind them.
+pub fn roots(conn: &Connection) -> Result<Vec<std::path::PathBuf>> {
+    let Some(text) = db::get_meta(conn, "scan.roots")? else {
+        return Ok(Vec::new());
+    };
+    let list: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    Ok(list.into_iter().map(std::path::PathBuf::from).collect())
+}
+
+/// Adds a folder to the watched list, once. Case does not make two folders.
+pub fn remember_root(conn: &Connection, root: &Path) -> Result<()> {
+    let text = root.to_string_lossy().to_string();
+    let mut list: Vec<String> = roots(conn)?
+        .into_iter()
+        .map(|root| root.to_string_lossy().to_string())
+        .collect();
+    if list
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(&text))
+    {
+        return Ok(());
+    }
+    list.push(text);
+    db::set_meta(conn, "scan.roots", &serde_json::to_string(&list)?)?;
+    Ok(())
 }
 
 /// Fills the search table again from the files themselves, in pages, so a big
@@ -318,6 +358,7 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
     }
 
     db::set_meta(&tx, "last_scan", &ts.to_string())?;
+    remember_root(&tx, root)?;
     if refill {
         db::set_meta(&tx, "fts_dirty", "0")?;
     }
