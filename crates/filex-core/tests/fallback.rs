@@ -65,9 +65,13 @@ fn a_change_in_a_watched_folder_becomes_a_record() {
     std::fs::rename(&a, &b).unwrap();
     std::fs::remove_file(&b).unwrap();
 
-    let count = worker.join().unwrap().expect("watch returns");
+    let watched_result = worker.join().unwrap().expect("watch returns");
     let records = seen.lock().unwrap().clone();
-    assert!(count >= 3, "saw {count} records: {records:?}");
+    assert!(
+        watched_result.changes >= 3,
+        "saw {} records: {records:?}",
+        watched_result.changes
+    );
     assert!(
         records
             .iter()

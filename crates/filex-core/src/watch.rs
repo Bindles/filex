@@ -509,6 +509,7 @@ fn apply_change(
     cache: &mut PathCache,
     lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
     serial: u32,
+    source: &str,
     change: &Change,
     stats: &mut Applied,
 ) -> Result<()> {
@@ -556,6 +557,42 @@ fn apply_change(
             return Ok(());
         }
         let ts = if change.ts > 0 { change.ts } else { now() };
+        // A folder is gone: its rows go with it. The journal reports the
+        // folder, not each child, so the rows below it are marked here.
+        if deleting {
+            if let Some(path) = to.as_deref() {
+                if scope.holds(path) && !scope.skip(path) {
+                    let prefix = format!("{}\\", path.trim_end_matches('\\'));
+                    conn.execute(
+                        "UPDATE files SET missing = 1
+                         WHERE missing = 0 AND lower(substr(path, 1, ?1)) = lower(?2)",
+                        params![prefix.chars().count() as i64, &prefix],
+                    )?;
+                    index::add_event(
+                        conn,
+                        ts,
+                        "delete",
+                        source,
+                        None,
+                        catalogue.id_of(path),
+                        path,
+                        None,
+                    )?;
+                    stats.events += 1;
+                    let line = ("delete".to_string(), path.to_string());
+                    stats.lines.push(line);
+                    if stats.lines.len() > 32 {
+                        stats.lines.remove(0);
+                    }
+                }
+            }
+            if let Some(path) = to.as_deref() {
+                cache.forget_under(path);
+            }
+            cache.forget(change.fid);
+            stats.ignored += 1;
+            return Ok(());
+        }
         // One folder move is one line, even when the journal says it twice.
         let fresh = match (renaming, to.as_deref()) {
             (true, Some(new)) => conn
@@ -594,7 +631,7 @@ fn apply_change(
                         conn,
                         ts,
                         "move",
-                        "journal",
+                        source,
                         None,
                         catalogue.id_of(new),
                         new,
@@ -693,7 +730,7 @@ fn apply_change(
             conn,
             ts,
             "delete",
-            "journal",
+            source,
             file_id,
             project,
             &event_path,
@@ -759,7 +796,7 @@ fn apply_change(
         conn,
         ts,
         kind,
-        "journal",
+        source,
         file_id,
         project,
         &event_path,
@@ -786,7 +823,7 @@ pub fn apply_batch(
     lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
     cache: &mut PathCache,
 ) -> Result<Applied> {
-    apply_batch_inner(conn, volume, serial, cursor, records, lookup, cache, true)
+    apply_batch_inner(conn, volume, serial, cursor, records, lookup, cache, true, "journal")
 }
 
 /// Applies changes from a fallback watcher. It writes rows and lines, and it
@@ -818,6 +855,7 @@ pub fn apply_fallback(
         lookup,
         &mut PathCache::new(),
         false,
+        "fallback",
     )
 }
 
@@ -831,6 +869,7 @@ fn apply_batch_inner(
     lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
     cache: &mut PathCache,
     save: bool,
+    source: &str,
 ) -> Result<Applied> {
     let tx = conn.transaction()?;
     let scope = Scope::load(&tx)?;
@@ -851,6 +890,7 @@ fn apply_batch_inner(
                 cache,
                 lookup,
                 serial,
+                source,
                 &change,
                 &mut stats,
             )?;
@@ -864,6 +904,7 @@ fn apply_batch_inner(
             cache,
             lookup,
             serial,
+            source,
             &change,
             &mut stats,
         )?;
@@ -881,10 +922,12 @@ fn apply_batch_inner(
             + stats.unresolved as i64;
         let clock = now();
         if clock.saturating_sub(at) >= 300 {
-            let text = format!(
-                "{count} change(s) had no name: Windows sends file numbers, not names, without admin"
-            );
-            index::add_event(&tx, clock, "unresolved", "journal", None, None, &text, None)?;
+            let text = if source == "fallback" {
+                format!("{count} change(s) had no folder to build a path from")
+            } else {
+                format!("{count} change(s) had no name: Windows sends file numbers, not names, without admin")
+            };
+            index::add_event(&tx, clock, "unresolved", source, None, None, &text, None)?;
             crate::db::set_meta(&tx, "unresolved.at", &clock.to_string())?;
             crate::db::set_meta(&tx, "unresolved.count", "0")?;
         } else {

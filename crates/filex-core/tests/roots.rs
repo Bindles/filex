@@ -52,6 +52,11 @@ fn a_pattern_matches_a_name_a_prefix_or_a_wildcard() {
     assert!(index::excluded("C:\\work\\a.tmp", &patterns));
     assert!(!index::excluded("C:\\workshop\\a.md", &patterns));
     assert!(!index::excluded("C:\\work\\app\\main.rs", &patterns));
+
+    // A wildcard name matches one name, not a substring of a path.
+    let logs = vec!["*.log".to_string()];
+    assert!(index::excluded("C:\\work\\a.log", &logs));
+    assert!(!index::excluded("C:\\work\\app.logs\\inner.md", &logs));
 }
 
 #[test]

@@ -97,7 +97,7 @@ pub(crate) fn add_event(
 ///
 /// The drive letter is upper case for the same reason: the journal writes
 /// `C:\x`, and `c:\x` would be a second row for one file.
-fn plain(path: &Path) -> std::path::PathBuf {
+pub(crate) fn plain(path: &Path) -> std::path::PathBuf {
     #[cfg(windows)]
     {
         let text = path.to_string_lossy().replace('/', "\\");
@@ -114,7 +114,7 @@ fn plain(path: &Path) -> std::path::PathBuf {
 }
 
 /// The folders a scan has covered. The watcher keeps changes inside them.
-/// First run chooser and exclusions are W3; this is the list behind them.
+/// `filexd roots` and the window read this list; `filexd exclude` holds the skip patterns.
 pub fn roots(conn: &Connection) -> Result<Vec<std::path::PathBuf>> {
     let Some(text) = db::get_meta(conn, "scan.roots")? else {
         return Ok(Vec::new());
@@ -204,19 +204,44 @@ pub fn excluded(path: &str, patterns: &[String]) -> bool {
             return false;
         }
         if pattern.contains('*') {
-            let mut at = 0;
-            for part in pattern.split('*').filter(|part| !part.is_empty()) {
-                match path[at..].find(part) {
-                    Some(found) => at += found + part.len(),
-                    None => return false,
-                }
+            if pattern.contains('\\') {
+                return glob(&path, &pattern);
             }
-            return true;
+            // A bare name pattern matches one folder or file name, not a
+            // substring: `*.log` must not catch a folder called `app.logs`.
+            return path.split('\\').any(|part| glob(part, &pattern));
         }
         path == pattern
             || path.starts_with(&format!("{pattern}\\"))
             || path.split('\\').any(|part| part == pattern)
     })
+}
+
+/// `*` matches any run of characters; every other character is itself.
+fn glob(text: &str, pattern: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let pattern: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi, mut star, mut mark) = (0usize, 0usize, None, 0usize);
+    while ti < text.len() {
+        if pi < pattern.len() && pattern[pi] == text[ti] {
+            ti += 1;
+            pi += 1;
+        } else if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(at) = star {
+            pi = at + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == '*' {
+        pi += 1;
+    }
+    pi == pattern.len()
 }
 
 /// Fills the search table again from the files themselves, in pages, so a big

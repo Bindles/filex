@@ -322,20 +322,60 @@ fn main() -> Result<()> {
                     .map(|reader| reader.serial())
                     .unwrap_or(0);
                 index::remember_root(&conn, &folder)?;
-                let dirs = fallback::dirs_under(&folder);
-                let mut lookup = |fid: &usn::FileRef| -> Option<String> { dirs.get(fid).cloned() };
+                // Folder numbers by path. New folders are added as they are
+                // created, so a file inside one still gets its path.
+                let mut dirs = fallback::dirs_under(&folder);
                 let mut events = 0usize;
+                let mut failure: Option<anyhow::Error> = None;
                 // Apply each change as it arrives, the way the live loop does:
                 // a create must be seen while the file is still there.
                 let mut on = |record: usn::Record| {
                     println!("{:<7} {}", record.kind(), record.name);
+                    let mut record = record;
+                    if let Some(parent) = dirs.get(&record.parent).cloned() {
+                        let full = format!("{}\\{}", parent.trim_end_matches('\\'), record.name);
+                        let live = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
+                        let known = dirs.values().any(|path| path.eq_ignore_ascii_case(&full));
+                        if live || known {
+                            // A folder is not a file row. The apply path takes
+                            // it from here: no file line for a folder delete.
+                            record.attributes |= 0x10;
+                            if live {
+                                let key = fallback::path_ref(Path::new(&full));
+                                dirs.insert(record.fid, full.clone());
+                                dirs.insert(key, full);
+                            } else {
+                                dirs.retain(|_, path| !path.eq_ignore_ascii_case(&full));
+                            }
+                        }
+                    }
+                    let mut lookup = |fid: &usn::FileRef| -> Option<String> { dirs.get(fid).cloned() };
                     let one = [record];
-                    if let Ok(applied) = watch::apply_fallback(&mut conn, volume, serial, &one, &mut lookup) {
-                        events += applied.events;
+                    match watch::apply_fallback(&mut conn, volume, serial, &one, &mut lookup) {
+                        Ok(applied) => events += applied.events,
+                        Err(error) => {
+                            if failure.is_none() {
+                                failure = Some(error);
+                            }
+                        }
                     }
                 };
                 let seen = fallback::watch(&folder, seconds, &mut on)?;
-                println!("{seen} changes -> {events} events");
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                if seen.overflowed {
+                    // The law: a lost change is never silent.
+                    conn.execute(
+                        "INSERT INTO events(ts, kind, source, path) VALUES (?1, 'gap', 'fallback', ?2)",
+                        rusqlite::params![
+                            db::now(),
+                            "fallback watch buffer overflowed: some changes may be missing"
+                        ],
+                    )?;
+                    println!("gap: the fallback buffer overflowed, some changes may be missing");
+                }
+                println!("{} changes -> {events} events", seen.changes);
                 return Ok(());
             }
 

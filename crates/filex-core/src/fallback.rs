@@ -9,9 +9,16 @@ use crate::usn;
 use anyhow::Result;
 use std::path::Path;
 
+/// What a fallback watch saw. `overflowed` means Windows dropped changes
+/// because the buffer filled: the caller must say so in the ledger.
+pub struct Watching {
+    pub changes: usize,
+    pub overflowed: bool,
+}
+
 /// Watches `root` for `seconds`, calling `on` for each change. Blocks the
-/// calling thread. Returns the number of changes it saw.
-pub fn watch(root: &Path, seconds: u64, on: &mut dyn FnMut(usn::Record)) -> Result<usize> {
+/// calling thread. Returns the count and whether the buffer overflowed.
+pub fn watch(root: &Path, seconds: u64, on: &mut dyn FnMut(usn::Record)) -> Result<Watching> {
     #[cfg(windows)]
     {
         platform::watch(root, seconds, on)
@@ -32,47 +39,59 @@ pub fn watch(root: &Path, seconds: u64, on: &mut dyn FnMut(usn::Record)) -> Resu
 pub fn record_for(path: &Path, name: &str, reason: u32, ts: i64) -> usn::Record {
     let path = &plain(path);
     let parent = path.parent().map(file_ref).unwrap_or_default();
+    // A folder must carry the directory bit, or it would become a file row.
+    let attributes = if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false) {
+        0x10
+    } else {
+        0
+    };
     usn::Record {
         usn: 0,
         fid: file_ref(path),
         parent,
         ts,
         reason,
-        attributes: 0,
+        attributes,
         version: 2,
         name: name.to_string(),
     }
 }
 
-/// Every folder under `root`, by file number. The apply path needs a folder's
-/// path for each change; a fallback root is usually not in the index yet.
+/// The stable number a path gets when the file is gone. A deleted file's
+/// parent is often gone too, so the lookup needs this key as well.
+pub fn path_ref(path: &Path) -> usn::FileRef {
+    usn::FileRef {
+        low: hash_path(&crate::index::plain(path)),
+        high: 0,
+    }
+}
+
+/// Every folder under `root`, by file number and by path hash. The apply path
+/// needs a folder's path for each change; a fallback root is usually not in
+/// the index yet.
 pub fn dirs_under(root: &Path) -> std::collections::HashMap<usn::FileRef, String> {
-    let root = plain(root);
+    let root = crate::index::plain(root);
     let mut map = std::collections::HashMap::new();
-    map.insert(file_ref(&root), root.to_string_lossy().to_string());
+    let text = root.to_string_lossy().to_string();
+    map.insert(file_ref(&root), text.clone());
+    map.insert(path_ref(&root), text);
     for entry in walkdir::WalkDir::new(&root)
         .max_depth(12)
         .into_iter()
         .filter_map(|entry| entry.ok())
     {
         if entry.file_type().is_dir() {
-            let path = plain(entry.path());
-            map.insert(file_ref(&path), path.to_string_lossy().to_string());
+            let path = crate::index::plain(entry.path());
+            let text = path.to_string_lossy().to_string();
+            map.insert(file_ref(&path), text.clone());
+            map.insert(path_ref(&path), text);
         }
     }
     map
 }
 
-/// The same path shape the index stores: backslashes and an upper drive letter.
-/// A folder named with `/` must not make a second row or fall out of scope.
-fn plain(path: &Path) -> std::path::PathBuf {
-    let text = path.to_string_lossy().replace('/', "\\");
-    let mut chars: Vec<char> = text.chars().collect();
-    if chars.len() >= 2 && chars[0].is_ascii_lowercase() && chars[1] == ':' {
-        chars[0] = chars[0].to_ascii_uppercase();
-    }
-    std::path::PathBuf::from(chars.into_iter().collect::<String>())
-}
+use crate::index::plain;
+
 
 /// The `FileRef` for a path: the real file number, or a hash of the path.
 fn file_ref(path: &Path) -> usn::FileRef {
@@ -192,7 +211,11 @@ mod platform {
         }
     }
 
-    pub fn watch(root: &Path, seconds: u64, on: &mut dyn FnMut(usn::Record)) -> Result<usize> {
+    pub fn watch(
+        root: &Path,
+        seconds: u64,
+        on: &mut dyn FnMut(usn::Record),
+    ) -> Result<super::Watching> {
         let name: Vec<u16> = root
             .as_os_str()
             .encode_wide()
@@ -232,6 +255,7 @@ mod platform {
             event,
         };
         let mut count = 0usize;
+        let mut overflowed = false;
 
         loop {
             let now = Instant::now();
@@ -304,8 +328,9 @@ mod platform {
             }
 
             // Zero bytes means the buffer overflowed: changes were lost, so
-            // read on. The next change brings a fresh buffer.
+            // remember it and read on. The caller writes the gap line.
             if got == 0 {
+                overflowed = true;
                 continue;
             }
 
@@ -356,6 +381,9 @@ mod platform {
             CloseHandle(event);
             CloseHandle(handle);
         }
-        Ok(count)
+        Ok(super::Watching {
+            changes: count,
+            overflowed,
+        })
     }
 }
