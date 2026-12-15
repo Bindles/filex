@@ -184,6 +184,7 @@ impl PathCache {
 /// out of a watched folder still gets its line.
 struct Scope {
     roots: Vec<String>,
+    exclude: Vec<String>,
 }
 
 impl Scope {
@@ -193,7 +194,10 @@ impl Scope {
             .map(|root| root.to_string_lossy().to_string())
             .collect();
         roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
-        Ok(Self { roots })
+        Ok(Self {
+            roots,
+            exclude: index::exclusions(conn)?,
+        })
     }
 
     fn root_of(&self, path: &str) -> Option<&str> {
@@ -216,6 +220,9 @@ impl Scope {
     /// The same folders the scan leaves out, below the root. The root itself
     /// is not checked: a temp folder may start with a dot.
     fn skip(&self, path: &str) -> bool {
+        if index::excluded(path, &self.exclude) {
+            return true;
+        }
         let Some(root) = self.root_of(path) else {
             return false;
         };
@@ -779,6 +786,52 @@ pub fn apply_batch(
     lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
     cache: &mut PathCache,
 ) -> Result<Applied> {
+    apply_batch_inner(conn, volume, serial, cursor, records, lookup, cache, true)
+}
+
+/// Applies changes from a fallback watcher. It writes rows and lines, and it
+/// leaves the journal cursor alone: those changes did not come from the journal.
+pub fn apply_fallback(
+    conn: &mut Connection,
+    volume: char,
+    serial: u32,
+    records: &[Record],
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+) -> Result<Applied> {
+    // The old name of a rename names a path that is already gone, so it has
+    // no file number to match a row. The new name carries the real number and
+    // the row still holds the old path: that pair is the one rename line.
+    let kept: Vec<Record> = records
+        .iter()
+        .filter(|record| record.reason & usn::REASON_RENAME_OLD_NAME == 0)
+        .cloned()
+        .collect();
+    apply_batch_inner(
+        conn,
+        volume,
+        serial,
+        Cursor {
+            journal_id: 0,
+            next_usn: 0,
+        },
+        &kept,
+        lookup,
+        &mut PathCache::new(),
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_batch_inner(
+    conn: &mut Connection,
+    volume: char,
+    serial: u32,
+    cursor: Cursor,
+    records: &[Record],
+    lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
+    cache: &mut PathCache,
+    save: bool,
+) -> Result<Applied> {
     let tx = conn.transaction()?;
     let scope = Scope::load(&tx)?;
     let catalogue = Catalogue::load(&tx)?;
@@ -838,7 +891,9 @@ pub fn apply_batch(
             crate::db::set_meta(&tx, "unresolved.count", &count.to_string())?;
         }
     }
-    usn::save_cursor(&tx, volume, cursor.journal_id, cursor.next_usn)?;
+    if save {
+        usn::save_cursor(&tx, volume, cursor.journal_id, cursor.next_usn)?;
+    }
     tx.commit()?;
     Ok(stats)
 }

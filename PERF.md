@@ -12,6 +12,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W0 | 2026-12-14 | 199 ms (3 runs) | 60.5 MB (18 rows) / 61 MB (100k rows) | not built | not built | not built | 9.16 MB | release, LTO fat, 1 CGU, panic=abort, strip |
 | W1 | 2026-12-14 | — (no UI change) | — | not built | 13.3 ms p95 | 12.8 s cold / 3.2 s warm | 9.16 MB | journal 28.5M records/s; `filex-bench` built early; gate 7 of 7 |
 | W2 | 2026-12-15 | — (no UI change) | — | not built | 13.3 to 22.0 ms p95 | 26.6 to 31.3 s cold / 3.45 to 9.0 s warm | 9.4 MB | watch: 0 lost in 4,000, 0.6 to 1.4 ms to ledger; gate 10 of 10, five runs |
+| W3 | 2026-12-15 | — (no UI change) | — | not built | 14.6 ms p50 / 22.9 ms p95 | 30.8 s cold | 9.4 MB | roots and exclusions; fallback watcher; gate 10 of 10; p50 0.4 ms from its budget |
 | W3 | — | — | — | — | — | — | — | |
 | W4 | — | — | — | — | — | — | — | gate 1 |
 | W5 | — | — | — | — | — | — | — | |
@@ -102,6 +103,19 @@ Three facts from W2:
 1. **V4 records exist on this volume.** The first live run stopped on a record it could not read. The journal offers versions 2 to 4; a read that asks for 2 to 3 gets no V4 records, and Windows leaves their bytes out of the stream, so the USNs jump. A parser that demanded a contiguous USN failed. It now reads V2, V3 and V4, and walks a buffer by record length, not by a guessed offset.
 2. **The cold scan is slower under load.** The gate run took 26.6 s, against 12.5 to 14.8 s in W1 on a quiet disk. The same code ran; a release build and the watch bench were running with it. Later runs took 29.2, 30.1 and 31.3 s, and search p95 moved from 13.7 to 17.4, 20.5 and 22.0 ms. The warm scan moved from 3.45 to 9.0 s in the last run. No search code changed. The budgets of 180 s and 50 ms have room; the p50 budget of 15 ms had 0.8 ms left at 14.2 ms.
 3. **The cursor never passes a record it did not store.** File row, event and cursor commit in one transaction. On a gap the root walk comes first, then the `gap` line, then the new cursor.
+
+## W3 bench detail — 15 December 2026
+
+`filexd roots` and `filexd exclude` store the watched folders and the skip patterns in `meta`; scan and watch honor both. `filexd watch --fallback <folder>` uses `ReadDirectoryChangesW` (no new crate) and feeds the same apply path, with the journal cursor left alone.
+
+| Measure | Value | How |
+|---|---|---|
+| Tests | 41, all pass | `cargo test --workspace` |
+| Gate | 10 checks, 0 failed | `filex-bench gate` |
+| Search p50 | 14.6 ms against the 15 ms budget | `filex-bench gate` |
+| Fallback watch, local folder | 8 changes, 6 events: create, write, rename, delete | `filexd watch --fallback <folder> --seconds 4` |
+
+One number is too close: search p50 sits 0.4 ms under its budget on a machine that is not idle. The likely answer is the budget's own reason in `budgets.toml`, or a look at the query plan. It is written here so the next week sees it.
 
 ## W1 bench detail — 14 December 2026
 

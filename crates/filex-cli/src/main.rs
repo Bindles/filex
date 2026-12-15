@@ -4,8 +4,8 @@
 
 use anyhow::{Context, Result};
 use filex_core::{
-    db, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake, watch,
-    Result as FResult,
+    db, fallback, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake,
+    watch, Result as FResult,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -309,6 +309,38 @@ fn main() -> Result<()> {
             let verbose = rest.iter().any(|arg| arg == "--verbose");
             let seconds = number_after(rest, "--seconds");
             let wait = number_after(rest, "--wait").unwrap_or(100).clamp(1, 5_000) as u32;
+
+            // A folder the journal cannot cover: a network share, a non-NTFS
+            // disk, or a volume with no readable journal.
+            if let Some(at) = rest.iter().position(|arg| arg == "--fallback") {
+                let folder = rest
+                    .get(at + 1)
+                    .map(PathBuf::from)
+                    .context("usage: filexd watch --fallback <folder> [--seconds N]")?;
+                let seconds = number_after(rest, "--seconds").unwrap_or(10).max(1) as u64;
+                let serial = usn::Reader::open(volume)
+                    .map(|reader| reader.serial())
+                    .unwrap_or(0);
+                index::remember_root(&conn, &folder)?;
+                let dirs = fallback::dirs_under(&folder);
+                let mut lookup = |fid: &usn::FileRef| -> Option<String> { dirs.get(fid).cloned() };
+                let mut events = 0usize;
+                // Apply each change as it arrives, the way the live loop does:
+                // a create must be seen while the file is still there.
+                let mut on = |record: usn::Record| {
+                    println!("{:<7} {}", record.kind(), record.name);
+                    let one = [record];
+                    if let Ok(applied) = watch::apply_fallback(&mut conn, volume, serial, &one, &mut lookup) {
+                        events += applied.events;
+                    }
+                };
+                let seen = fallback::watch(&folder, seconds, &mut on)?;
+                println!("{seen} changes -> {events} events");
+                return Ok(());
+            }
+
+            // The journal watcher holds one lock per machine. The fallback
+            // above does not need it: it never reads or moves the journal cursor.
             let _lock = watch::claim(&data)
                 .context("another Filex watcher is running; stop it first")?;
             let mut reader = usn::Reader::open(volume)?;
@@ -362,6 +394,72 @@ fn main() -> Result<()> {
                 );
             }
         }
+
+        "roots" => match rest.first().map(String::as_str) {
+            None => {
+                let list = index::roots(&conn)?;
+                if list.is_empty() {
+                    println!("no watched folders; add one: filexd roots add <folder>");
+                }
+                for root in list {
+                    println!("{}", root.display());
+                }
+            }
+            Some("add") => {
+                let folder = rest
+                    .get(1)
+                    .map(PathBuf::from)
+                    .context("usage: filexd roots add <folder>")?;
+                index::remember_root(&conn, &folder)?;
+                println!("watching {}", folder.display());
+            }
+            Some("remove") => {
+                let folder = rest
+                    .get(1)
+                    .map(PathBuf::from)
+                    .context("usage: filexd roots remove <folder>")?;
+                if index::forget_root(&conn, &folder)? {
+                    println!("removed {}", folder.display());
+                } else {
+                    println!("not watched: {}", folder.display());
+                }
+            }
+            Some(other) => {
+                anyhow::bail!("unknown roots command {other}; use: filexd roots [add|remove] <folder>")
+            }
+        },
+
+        "exclude" => match rest.first().map(String::as_str) {
+            None => {
+                let list = index::exclusions(&conn)?;
+                if list.is_empty() {
+                    println!("no exclusions");
+                }
+                for pattern in list {
+                    println!("{pattern}");
+                }
+            }
+            Some("add") => {
+                let pattern = rest
+                    .get(1)
+                    .context("usage: filexd exclude add <pattern>")?;
+                index::exclude(&conn, pattern)?;
+                println!("excluding {pattern}");
+            }
+            Some("remove") => {
+                let pattern = rest
+                    .get(1)
+                    .context("usage: filexd exclude remove <pattern>")?;
+                if index::unexclude(&conn, pattern)? {
+                    println!("no longer excluding {pattern}");
+                } else {
+                    println!("not excluded: {pattern}");
+                }
+            }
+            Some(other) => {
+                anyhow::bail!("unknown exclude command {other}; use: filexd exclude [add|remove] <pattern>")
+            }
+        },
 
         "projects" => {
             for project in projects::all(&conn)? {
@@ -558,6 +656,12 @@ fn main() -> Result<()> {
                  catchup                  catch up from the stored cursor, a gap walks the folders\n\
                  watch [--once] [--verbose] [--seconds N] [--wait MS]\n\
                                           live: journal changes become rows and ledger lines\n\
+                 watch --fallback <folder> [--seconds N]\n\
+                                          watch a folder without the journal\n\
+                 roots [add|remove <folder>]\n\
+                                          the folders the watcher keeps\n\
+                 exclude [add|remove <pattern>]\n\
+                                          names a scan and the watcher skip\n\
                  projects                 list projects\n\
                  timeline [n]             recent sessions\n\
                  resume [session id]      what was open then\n\

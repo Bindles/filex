@@ -19,14 +19,15 @@ Where the code stands today, so the plan starts from the truth:
 | Part | State on 14 Dec 2026 |
 |---|---|
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
-| CLI `filexd` | built: scan, journal, catchup, watch, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
+| CLI `filexd` | built: scan, journal, catchup, watch, roots, exclude, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
 | GPUI window | built: reads the index, draws a virtualised Timeline, 199 ms cold start |
-| Tests | 35, all pass |
+| Tests | 41, all pass |
 | Live watcher | built: `filexd watch`, journal into rows and ledger |
 | Open events and real session length | missing |
 | Tray, global hotkey, single instance | missing |
 | Pause and Resume as a state | missing |
-| Watch roots and exclusions | missing: the window says "run filexd scan" |
+| Watch roots and exclusions | built: `filexd roots`, `filexd exclude`; scan and watch honor them; the window lists the roots, with no picker yet |
+| Fallback watcher | built: `ReadDirectoryChangesW`, `filexd watch --fallback <folder>`; not started by the app yet |
 | Six screens | 1 of 6 (Today, read only, no Wake) |
 | Undo in the UI | missing (engine undo for move only) |
 | Catch-up after downtime | built: the stored cursor, a wrapped or recreated journal, and a backward cursor; W11 adds the nightly check |
@@ -203,12 +204,12 @@ Every week has an hour estimate. If a week needs more than 20 H, a whole task mo
 - Check: after a copy and a delete, `filexd log` shows the right kinds and nothing is missing. **Met: 300 creates and 50 deletes with no missing row. `filex-bench watch`: 4,000 files, 0 lost, 0.9 ms to the ledger.**
 - Learned: this volume also writes 64-byte V4 extent records. A reader that asks for V2–V3 only gets gaps in the USNs. The parser now reads V2, V3 and V4, and walks a buffer by record length.
 
-#### W3 — 28 Dec – 3 Jan · 18 H · roots, gaps, fallback
-- [ ] First-run root chooser and an exclusion list, stored in `meta`. This closes a spec gap: today the window has no way to say which folders are watched. (5 H)
-- [ ] `notify` fallback watcher for non-NTFS, network and no-admin, with the same event shape. (4 H)
-- [ ] Journal gap and overflow: mark the branch dirty, queue a targeted rescan. (5 H)
-- [ ] Tests for all three paths. (4 H)
-- Check: a network folder and a local folder both produce ledger lines; a forced gap triggers one rescan.
+#### W3 — 28 Dec – 3 Jan · 18 H · roots, gaps, fallback — in progress
+- [x] Watch roots and an exclusion list, stored in `meta`: `filexd roots add|remove`, `filexd exclude add|remove`; scan and watch honor them. The window lists the roots; the in-app picker waits for the text field in W6. (5 H)
+- [x] Fallback watcher with the same record shape: `ReadDirectoryChangesW`, no new crate, `filexd watch --fallback <folder>`. The app does not start it for non-NTFS roots yet. (4 H)
+- [ ] Journal gap and overflow: mark the branch dirty, queue a targeted rescan. A gap still walks every root: correct, not targeted. (5 H)
+- [x] Tests: roots and exclusions (4), fallback records and live watch (2). No network-share test yet; a local folder stands in. (4 H)
+- Check: a local folder through the fallback produces ledger lines. **Met: create, write, rename and delete, with the journal cursor untouched.** A network folder and a forced targeted rescan are still open.
 
 #### W4 — 4–10 Jan · 20 H · the shell
 - [ ] Tray icon: Open, Pause, Resume, Quit. Try `gpui-tray`; if it does not fit gpui 0.3.0, use `tray-icon` directly. (5 H)

@@ -20,10 +20,12 @@ Filex is an early build. This table is the truth, not the roadmap.
 |---|---|
 | Index, file identity, projects, sessions, rank, Wake queue, ledger | works |
 | NTFS change journal reader | works: 28.5M records/s, no admin needed |
-| CLI `filexd` (21 commands) | works |
+| CLI `filexd` (23 commands) | works |
 | GPUI window | one screen, reads the index, 199 ms cold start |
 | Speed guard `filex-bench` | works: 100,000 file corpus, gate green, 10 checks |
 | Live watcher: journal into the index | works: `filexd watch`, 300 files and 50 deletes live with 0 missing; 0 lost in a 4,000 file bench |
+| Watch roots and exclusions | works: `filexd roots add|remove`, `filexd exclude add|remove`; scan and watch honor them |
+| Fallback watcher (no journal) | works: `filexd watch --fallback <folder>`; the app does not start it yet |
 | Tray, hotkey, one-click Pause and Resume | next |
 | Five of the six screens | next |
 

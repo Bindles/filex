@@ -4,6 +4,7 @@
 //! in one named function (`ledger::undo_last`, `snapshots::restore`).
 
 pub mod db;
+pub mod fallback;
 pub mod fsid;
 pub mod index;
 pub mod inbox;

@@ -28,6 +28,7 @@ struct Row {
 struct Filex {
     rows: Vec<Row>,
     total: i64,
+    roots: Vec<SharedString>,
     painted: bool,
     started: Instant,
 }
@@ -59,14 +60,19 @@ fn accent_for(name: &str) -> u32 {
 }
 
 /// One read, before the first frame. LIMIT keeps the view small and the start flat.
-fn load() -> (Vec<Row>, i64) {
+fn load() -> (Vec<Row>, i64, Vec<SharedString>) {
     let conn = match Connection::open(db_path()) {
         Ok(c) => c,
-        Err(_) => return (Vec::new(), 0),
+        Err(_) => return (Vec::new(), 0, Vec::new()),
     };
     let total: i64 = conn
         .query_row("SELECT COUNT(*) FROM files WHERE missing = 0", [], |r| r.get(0))
         .unwrap_or(0);
+    let roots: Vec<SharedString> = filex_core::index::roots(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|root| SharedString::from(root.to_string_lossy().to_string()))
+        .collect();
     let mut stmt = match conn.prepare(
         "SELECT f.path, COALESCE(p.name, ''), f.last_seen
            FROM files f LEFT JOIN projects p ON p.id = f.project_id
@@ -75,7 +81,7 @@ fn load() -> (Vec<Row>, i64) {
           LIMIT 500",
     ) {
         Ok(s) => s,
-        Err(_) => return (Vec::new(), total),
+        Err(_) => return (Vec::new(), total, roots),
     };
     let rows = stmt
         .query_map([], |r| {
@@ -95,7 +101,7 @@ fn load() -> (Vec<Row>, i64) {
                 .collect()
         })
         .unwrap_or_default();
-    (rows, total)
+    (rows, total, roots)
 }
 
 impl Render for Filex {
@@ -133,13 +139,25 @@ impl Render for Filex {
                     ),
             )
             .when(empty, |this| {
-                this.child(
-                    div()
-                        .p_6()
-                        .text_sm()
-                        .text_color(rgb(0x9a9aa8))
-                        .child("No index yet. Run: filexd scan <folder>"),
-                )
+                let mut block = div()
+                    .p_6()
+                    .text_sm()
+                    .text_color(rgb(0x9a9aa8))
+                    .child(if self.roots.is_empty() {
+                        "No watched folders yet."
+                    } else {
+                        "No index yet."
+                    });
+                if self.roots.is_empty() {
+                    block = block.child(div().mt_2().child("Add one: filexd roots add <folder>"));
+                } else {
+                    block = block.child(div().mt_2().child("Watched folders:"));
+                    for root in &self.roots {
+                        block = block.child(div().text_color(rgb(0xcfcfd8)).child(root.clone()));
+                    }
+                    block = block.child(div().mt_2().child("Run: filexd scan <folder>"));
+                }
+                this.child(block)
             })
             .when(!empty, |this| {
                 this.child(
@@ -232,7 +250,7 @@ fn start_watcher() {
 fn main() {
     let started = Instant::now();
     // One read, before the window exists.
-    let (rows, total) = load();
+    let (rows, total, roots) = load();
     println!("load_ms={}", started.elapsed().as_millis());
     start_watcher();
 
@@ -252,6 +270,7 @@ fn main() {
                 cx.new(move |_cx| Filex {
                     rows,
                     total,
+                    roots,
                     painted: false,
                     started,
                 })

@@ -125,7 +125,7 @@ pub fn roots(conn: &Connection) -> Result<Vec<std::path::PathBuf>> {
 
 /// Adds a folder to the watched list, once. Case does not make two folders.
 pub fn remember_root(conn: &Connection, root: &Path) -> Result<()> {
-    let text = root.to_string_lossy().to_string();
+    let text = plain(root).to_string_lossy().to_string();
     let mut list: Vec<String> = roots(conn)?
         .into_iter()
         .map(|root| root.to_string_lossy().to_string())
@@ -139,6 +139,84 @@ pub fn remember_root(conn: &Connection, root: &Path) -> Result<()> {
     list.push(text);
     db::set_meta(conn, "scan.roots", &serde_json::to_string(&list)?)?;
     Ok(())
+}
+
+/// Removes a folder from the watched list. Returns true when it was there.
+pub fn forget_root(conn: &Connection, root: &Path) -> Result<bool> {
+    let text = plain(root).to_string_lossy().to_string();
+    let mut list: Vec<String> = roots(conn)?
+        .into_iter()
+        .map(|root| root.to_string_lossy().to_string())
+        .collect();
+    let before = list.len();
+    list.retain(|known| !known.eq_ignore_ascii_case(&text));
+    if list.len() == before {
+        return Ok(false);
+    }
+    db::set_meta(conn, "scan.roots", &serde_json::to_string(&list)?)?;
+    Ok(true)
+}
+
+/// The patterns a scan and the watcher leave out. A pattern is a folder name,
+/// a path prefix, or a name with `*` wildcards. Case does not matter.
+pub fn exclusions(conn: &Connection) -> Result<Vec<String>> {
+    let Some(text) = db::get_meta(conn, "scan.exclude")? else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// Adds one exclusion pattern, once.
+pub fn exclude(conn: &Connection, pattern: &str) -> Result<()> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Ok(());
+    }
+    let mut list = exclusions(conn)?;
+    if list.iter().any(|known| known.eq_ignore_ascii_case(pattern)) {
+        return Ok(());
+    }
+    list.push(pattern.to_string());
+    db::set_meta(conn, "scan.exclude", &serde_json::to_string(&list)?)?;
+    Ok(())
+}
+
+/// Removes one exclusion pattern. Returns true when it was there.
+pub fn unexclude(conn: &Connection, pattern: &str) -> Result<bool> {
+    let pattern = pattern.trim();
+    let mut list = exclusions(conn)?;
+    let before = list.len();
+    list.retain(|known| !known.eq_ignore_ascii_case(pattern));
+    if list.len() == before {
+        return Ok(false);
+    }
+    db::set_meta(conn, "scan.exclude", &serde_json::to_string(&list)?)?;
+    Ok(true)
+}
+
+/// True when `path` matches one of the patterns. A pattern with no `*` matches
+/// a whole path, a path below it, or one of its folders by name.
+pub fn excluded(path: &str, patterns: &[String]) -> bool {
+    let path = path.replace('/', "\\").to_lowercase();
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.replace('/', "\\").to_lowercase();
+        if pattern.is_empty() {
+            return false;
+        }
+        if pattern.contains('*') {
+            let mut at = 0;
+            for part in pattern.split('*').filter(|part| !part.is_empty()) {
+                match path[at..].find(part) {
+                    Some(found) => at += found + part.len(),
+                    None => return false,
+                }
+            }
+            return true;
+        }
+        path == pattern
+            || path.starts_with(&format!("{pattern}\\"))
+            || path.split('\\').any(|part| part == pattern)
+    })
 }
 
 /// Fills the search table again from the files themselves, in pages, so a big
@@ -175,6 +253,8 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
     let plain_root = plain(root);
     let root = plain_root.as_path();
     projects::resolve(conn, root, 4)?;
+    // Read once: the walk must not query for every folder it meets.
+    let patterns = exclusions(conn)?;
 
     let ts = now();
     let mut report = Report {
@@ -207,6 +287,9 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
         .max_depth(12)
         .into_iter()
         .filter_entry(|e| {
+            if e.depth() > 0 && excluded(&e.path().to_string_lossy(), &patterns) {
+                return false;
+            }
             e.depth() == 0
                 || !(e.file_type().is_dir()
                     && e.file_name()
@@ -230,6 +313,9 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
             .unwrap_or(0);
 
         let path_str = path.to_string_lossy().to_string();
+        if excluded(&path_str, &patterns) {
+            continue;
+        }
         let lower = path_str.to_lowercase();
         let project_id = roots
             .iter()
