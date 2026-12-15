@@ -59,11 +59,11 @@
     <ul>
       <li>Tests: 35, all pass.</li>
       <li>Gate: 10 checks, 0 failed.</li>
-      <li>4,000 file copy with the watcher live: 0 lost. 500 deletes: 0 lost.</li>
+      <li>4,000 file bench run: 0 lost. 500 deletes: 0 lost.</li>
       <li>Change on disk to ledger line: about 1 ms (0.6 to 1.4 across five bench runs).</li>
       <li>App on disk: 9.4 MB.</li>
     </ul>
-    <p>One number moved the wrong way. Search p95 went from 13.7 to 22.0 ms across five gate runs, and p50 from 8.8 to 14.2 ms, against a p50 budget of 15. No search code changed; the runs shared the machine with a build and the watcher bench. The budget is 50 ms, so the gate stays green. It is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a> with the rest.</p>
+    <p>One number moved the wrong way. Search p95 went from 13.7 to 22.0 ms across five gate runs, and p50 from 8.8 to 14.2 ms, against a p50 budget of 15. No search code changed; the runs shared the machine with a build and the watcher bench. The p95 budget is 50 ms, so the gate stays green. It is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a> with the rest.</p>
 
     <h2>What this does not do yet</h2>
     <p>The window reads its rows at open. The index is current while it runs, but the list on screen does not redraw on a change. The live list is week seven.</p>
