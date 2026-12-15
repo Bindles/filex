@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 03: the folders Filex watches, and the ones it cannot hear — Filex</title>
+<meta name="description" content="Week three: watched roots, a skip list that matches one name, and a fallback watcher for folders with no journal. The limits are named too.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 03</p>
+    <h1>The folders Filex watches, and the ones it cannot hear.</h1>
+    <p class="meta">15 December 2026 &middot; 6 minutes &middot; Bindles</p>
+
+    <p>Last week the journal fed the index. It had one blind spot: the journal belongs to a whole volume, and only NTFS keeps one Filex can read. This week Filex learns which folders to watch, which names to leave out, and what to do when there is no journal at all.</p>
+
+    <h2>The journal sees a disk. You think in folders</h2>
+    <p>The NTFS journal reports every change on the volume, not every change in the folder you care about. So Filex keeps a list of watched roots in <code>meta</code>. A scan adds its folder to the list. <code>filexd roots add|remove &lt;folder&gt;</code> changes it by hand.</p>
+    <p>The watcher keeps a change when its path is inside a root, or when the file was already in the index and moves out. That second rule matters: a rename out of a watched folder still gets a line, instead of vanishing. The window lists the roots, so an empty first run says which folders Filex knows.</p>
+    <p>One limit is plain: the window has no folder picker yet. Roots go in with the command line. The picker needs the text field that arrives in week six.</p>
+
+    <h2>A skip list that means one name</h2>
+    <p><code>filexd exclude add|remove &lt;pattern&gt;</code> keeps the other list: names to leave out. A pattern is a folder or file name, a path prefix, or a name with <code>*</code> wildcards. Case does not matter.</p>
+    <p>A pattern with no path separator matches one part of a path, not a piece of the whole string. <code>*.log</code> matches <code>build.log</code>. It does not reach inside a folder called <code>app.logs</code>. The first version was loose about that boundary; the test now pins it down.</p>
+    <p>A scan skips excluded folders and files. The journal watch and the fallback watch drop new changes under them too. The limit is that an exclusion is a skip rule, not a delete rule. An old row stays in the index, but the next scan marks it missing, so it leaves the live list and search.</p>
+
+    <h2>A second watcher for folders with no journal</h2>
+    <p>A network share does not offer a journal Filex can read. A USB stick may be FAT32. A volume may have a journal the user cannot open. None of those folders can be covered by the journal reader.</p>
+    <p>For them Filex has a fallback watcher. <code>filexd watch --fallback &lt;folder&gt;</code> asks Windows for directory change notices with <code>ReadDirectoryChangesW</code>. It uses raw Win32 calls through FFI, needs no new crate, and reads into a 64 KB buffer.</p>
+    <p>The fallback produces the same record shape as the journal, so the same apply path writes the rows and ledger lines. The lines carry source <code>fallback</code>. The journal cursor is never read or moved by this path.</p>
+    <p>Windows change notices do not say &ldquo;this is a folder&rdquo;. They give a name and an action. Filex keeps folder numbers by path, checks what is still on disk, and sets the directory bit itself. A folder delete then marks every child row missing and writes one delete line for the folder, not one line for each child.</p>
+    <p>A rename arrives as two notices: the old name, then the new name. The fallback keeps the new name and drops the old-name record before apply, because the file has already moved. The new record carries the real file number, so the row stays one row.</p>
+    <p>Two Windows details cost time and are written down:</p>
+    <ul>
+      <li>Without the <code>FILE_FLAG_OVERLAPPED</code> flag, the read blocks the thread and the stop deadline never fires. The handle must be opened for overlapped reads.</li>
+      <li>A nonzero return from the call can mean &ldquo;started&rdquo;, not &ldquo;done&rdquo;. Ask <code>GetOverlappedResult</code> before waiting on the event.</li>
+    </ul>
+
+    <h2>When the buffer fills, and when nothing runs</h2>
+    <p>If Windows fills the 64 KB buffer, it drops changes. Filex writes a <code>gap</code> line in the ledger and walks the folder again. The line comes first, then the walk. The folder leaves the rescan queue only after the walk succeeds, so a crash keeps it queued.</p>
+    <p>The app now starts the fallback watcher for each root whose volume has no readable journal. It takes the one watcher lock first, walks those roots once at startup to cover changes made while the app was closed, then watches them live.</p>
+    <p>Limits here: the app&rsquo;s journal watcher still follows the system drive only. A root on another NTFS volume needs the command line with <code>filexd watch --volume D</code>. The fallback has run on a local folder during a real-time copy and delete; it has not yet run on a real network share. That is the one item still open in week three.</p>
+
+    <h2>A rescan that walks one branch</h2>
+    <p>A journal gap means records are gone: the journal wrapped, restarted, or the stored place is past its end. Filex does not know which folder changed, so a gap still queues every watched root and walks them all. That is correct, not targeted. The queue lives in <code>meta</code>, so a crash between queueing and walking does not lose it.</p>
+    <p>A fallback overflow is different: Filex knows the folder. It queues that one folder. <code>filexd rescan</code> walks the queued branches. <code>filexd rescan &lt;folder&gt;</code> adds that branch to the queue and walks the queue. Each branch clears as it finishes.</p>
+    <p>A branch scan also does not add itself as a new watched root, and it does not touch sibling folders. The first version got that wrong: a scan of <code>one</code> also matched a sibling called <code>one-other</code>, because the check was a plain string prefix with no separator. A review found it before the commit. The check now requires a path boundary, and a test keeps a sibling with a longer name in place.</p>
+    <blockquote><p>A rescan is only safe if it stays inside the branch you named. A prefix without a boundary is not a branch.</p></blockquote>
+
+    <h2>The numbers</h2>
+    <ul>
+      <li>Tests: 47, all pass.</li>
+      <li>Gate: 10 checks, 0 failed.</li>
+      <li>Fallback, local folder: 8 changes, 6 events (create, write, rename, delete); a second run saw 2 changes and 2 events. The journal cursor stayed empty.</li>
+      <li>Targeted rescan: 1 of 1 queued folders walked, 2 files seen; the other branch stayed out and its rows were not marked missing.</li>
+      <li>Scan 100,000 files: 29 to 36 s under load, against a 180 s budget.</li>
+      <li>Change on disk to ledger line: 1.3 to 2.0 ms under load, against a 100 ms budget.</li>
+      <li>App on disk: 9.4 MB. Cold start unchanged; no UI change this week.</li>
+    </ul>
+    <p>One budget moved. Search p50 was 8.8 ms on a quiet disk in week one and 12.6 to 15.1 ms on the same code and corpus on a busy machine. The gate failed once at 15.08 ms and passed at 14.9 ms. The p50 budget went from 15 to 20 ms, with the reason in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>. p95 stays at 50 ms.</p>
+    <p>After the last change of the week, one gate run straight after the release build failed p50 at 20.53 ms under load. Two standalone search runs then measured 12.6 and 13.1 ms, and the next gate passed at 19.3 ms. No search code changed. The spread is logged with the rest.</p>
+
+    <h2>What this does not do yet</h2>
+    <ul>
+      <li><strong>No folder picker.</strong> The window lists watched roots; adding one needs <code>filexd roots add</code>.</li>
+      <li><strong>One journal loop in the app.</strong> It follows the system drive. Another NTFS volume needs the CLI with <code>--volume</code>.</li>
+      <li><strong>A gap is still a full walk.</strong> Filex cannot tell which root changed, so it walks them all.</li>
+      <li><strong>No network-share test.</strong> The fallback ran on a local folder. A real share is untested.</li>
+      <li><strong>Exclusions skip; they do not delete.</strong> An old row stays in the index, but a later scan marks it missing and it leaves the live list and search.</li>
+      <li><strong>The CLI fallback watches only while it runs.</strong> The app adds a startup walk of fallback roots; a one-off <code>filexd watch --fallback</code> does not.</li>
+    </ul>
+
+    <h2>Next</h2>
+    <p>Week four is the shell: a tray icon, a global hotkey, one instance, and a measurement of whether the renderer gives its memory back when the window closes.</p>
+    <p>The repo is public. Run the gate yourself before you believe a number on this page.</p>
+
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

@@ -33,6 +33,9 @@
     <p>A record carries a file number, not a path. Filex names a live file by opening it from its number. Windows hides names from a normal user, so Filex also keeps its own path cache. That cache is how a deleted file still has a name on screen.</p>
     <p>The row, the ledger line and the stored position go in one transaction. A change on disk becomes a row and a line in about a millisecond, and the next read starts after it.</p>
     <p class="note">Measured: 375,814 records in 13 ms, 28.5M records a second. The journal is why Filex does not walk your disk to find out what changed.</p>
+    <p><strong>You choose the folders.</strong> Filex keeps a list of watched roots and a list of exclusion patterns. A scan and the watcher leave out any name that matches a pattern. A root is the boundary: a change inside a root is kept, and so is a known file that moves out.</p>
+    <p><strong>NTFS is not everywhere.</strong> A network share, a non-NTFS disk, or a volume with no readable journal has no journal Filex can use. For those folders Filex uses a fallback watcher: Windows directory change notices, read with <code>ReadDirectoryChangesW</code>. It makes the same records and the same ledger lines, marks them with source <code>fallback</code>, and never moves the journal cursor. If the change buffer overflows, Filex writes a <code>gap</code> line and walks the folder again.</p>
+    <p class="note">Limits: the app lists watched roots but has no picker yet (add them with <code>filexd roots add</code>). The app&rsquo;s journal watcher follows the system drive only; a root on another NTFS volume needs <code>filexd watch --volume D</code>. A journal gap still walks every watched root. The fallback has run on a local folder, not a real network share.</p>
 
     <h2>2. It keeps a ledger</h2>
     <p>Every delete, move, rename and overwrite writes a line: what happened, when, to which file, at which path, from which tool. The Undo button reads the last line, not your memory.</p>
@@ -61,8 +64,11 @@
     <h2>Run it today</h2>
     <pre><code>cargo build --release
 ./target/release/filexd.exe scan "C:\Users\you\Projects"
+./target/release/filexd.exe roots add "C:\Users\you\Projects"
+./target/release/filexd.exe exclude add "*.tmp"
 ./target/release/filexd.exe journal --tail 20
 ./target/release/filexd.exe watch
+./target/release/filexd.exe watch --fallback "\\server\share"
 ./target/release/Filex.exe</code></pre>
 
     <h2>What it cannot do</h2>

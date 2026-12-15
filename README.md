@@ -36,10 +36,11 @@ Measured on one Windows 11 PC on 14 and 15 December 2026, release build. This ta
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files, empty index | 12.8 s on a quiet disk; 26 to 31 s under load |
-| Search p95, 100,000 files | 13.3 to 22.0 ms (load varies) |
-| Change on disk to ledger line | 0.6 to 1.4 ms (load varies) |
+| Scan 100,000 files, empty index | 12.8 s on a quiet disk; 29 to 36 s under load |
+| Search p95, 100,000 files | 13.3 to 33.7 ms (load varies; p50 8.8 to 20.5 ms) |
+| Change on disk to ledger line | 0.6 to 2.0 ms (load varies) |
 | Change journal read | 28.5M records/s |
+| Tests | 47 pass; speed gate 10 checks |
 | App on disk | 9.4 MB |
 | Window memory | 60 MB |
 | Cold start | 199 ms |
@@ -61,6 +62,26 @@ millisecond. A journal that wrapped or restarted is walked from the folders and
 named in the ledger. `filexd log` shows what happened.
 
 `Filex.exe` reads `%LOCALAPPDATA%\Filex\filex.db` unless `FILEX_DB` points elsewhere.
+
+### Watched folders, exclusions and the fallback
+
+Filex keeps two lists in `meta`: the folders to watch and the names to leave out.
+
+```bash
+./target/release/filexd.exe roots add "D:\Work"
+./target/release/filexd.exe roots
+./target/release/filexd.exe exclude add "node_modules"
+./target/release/filexd.exe exclude add "*.tmp"
+./target/release/filexd.exe watch --fallback "\\server\share"
+./target/release/filexd.exe rescan            # walk queued dirty branches
+```
+
+- **Roots.** `filexd roots add|remove <folder>` changes the watched folders. Scan and watch honor them. The window lists the roots; it has no folder picker yet, so add roots with the CLI (the text field arrives in W6).
+- **Exclusions.** `filexd exclude add|remove <pattern>` adds a skip pattern: a folder or file name, a path prefix, or a name with `*` wildcards. Case does not matter. A scan skips excluded folders and files; the watch and fallback paths drop new changes under them. An exclusion is a skip rule, not a delete rule: an old row stays in the index, but a later scan marks it missing, so it leaves the live list and search.
+- **Fallback watcher.** A network share, a non-NTFS disk, or a volume whose journal cannot be opened cannot be covered by the journal reader. `filexd watch --fallback <folder>` watches such a folder with `ReadDirectoryChangesW` (raw Win32 calls, no new crate). It uses the same record shape and apply path, writes ledger lines with source `fallback`, and never touches the journal cursor. The app starts the same watcher for each root whose volume has no readable journal and walks those roots once at startup to cover changes made while it was closed.
+- **Rescan.** A journal gap queues the watched roots; a fallback buffer overflow queues its folder. `filexd rescan` walks the queued branches; `filexd rescan <folder>` adds that branch to the queue and walks the queue. A fallback overflow writes one `gap` line first, then walks its folder again.
+
+Limits today: the window has no root picker; the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share.
 
 ### The speed guard
 

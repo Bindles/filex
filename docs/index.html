@@ -32,8 +32,8 @@
     </p>
 
     <div class="numbers" role="list" aria-label="Measured on one Windows 11 PC">
-      <div role="listitem"><b>12.8 s</b><span>100,000 files, scanned</span></div>
-      <div role="listitem"><b>about 1 ms</b><span>change on disk to ledger line</span></div>
+      <div role="listitem"><b>12.8 s</b><span>100,000 files, scanned on a quiet disk</span></div>
+      <div role="listitem"><b>0.6 to 2 ms</b><span>change on disk to ledger line</span></div>
       <div role="listitem"><b>9.4 MB</b><span>app on disk</span></div>
       <div role="listitem"><b>0</b><span>accounts, servers, calls</span></div>
     </div>
@@ -67,8 +67,10 @@
         <ul>
           <li>Index, file identity, projects, sessions</li>
           <li>The change journal reader: 28.5M records a second</li>
-          <li>The live watcher: a change becomes a row and a ledger line in about 1 ms</li>
-          <li>Watched roots, exclusion patterns, and a fallback watcher for folders without a journal, started by the app for those roots</li>
+          <li>The live watcher: a change becomes a row and a ledger line in 0.6 to 2 ms</li>
+          <li>Watched roots and exclusion patterns: scan and watch honor both; add them with the CLI</li>
+          <li>A fallback watcher for folders with no readable journal (network share, non-NTFS disk); the app starts it for those roots</li>
+          <li>A rescan queue: a gap or fallback overflow queues folders; <code>filexd rescan</code> walks only them</li>
           <li>Rank, sessions, ledger and the Wake queue</li>
           <li>The command line, 24 commands</li>
           <li>The speed guard: 100,000 files, 10 checks</li>
@@ -87,6 +89,7 @@
     </div>
 
     <p class="note">Filex is pre-0.1. The engine is real and measured. The screens are not all built. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">The full plan is in ROADMAP.md.</a></p>
+    <p class="note">Limits today: the window lists watched roots but has no picker yet; the app&rsquo;s journal watcher follows the system drive only; a journal gap still walks every root; the fallback has run on a local folder, not a real network share.</p>
   </div>
 </main>
 
