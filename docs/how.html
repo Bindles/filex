@@ -31,11 +31,12 @@
     <h2>1. It reads the change journal</h2>
     <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
     <p>A record carries a file number, not a path. Filex names a live file by opening it from its number. Windows hides names from a normal user, so Filex also keeps its own path cache. That cache is how a deleted file still has a name on screen.</p>
+    <p>The row, the ledger line and the stored position go in one transaction. A change on disk becomes a row and a line in about a millisecond, and the next read starts after it.</p>
     <p class="note">Measured: 375,814 records in 13 ms, 28.5M records a second. The journal is why Filex does not walk your disk to find out what changed.</p>
 
     <h2>2. It keeps a ledger</h2>
     <p>Every delete, move, rename and overwrite writes a line: what happened, when, to which file, at which path, from which tool. The Undo button reads the last line, not your memory.</p>
-    <p>The journal can wrap. If it does, Filex says so and falls back to modified times and a full check. A gap is never silent.</p>
+    <p>The journal can wrap. If it does, Filex says so, walks the folders it remembers, and writes one <code>gap</code> line. A gap is never silent, and it never blocks the next change.</p>
 
     <h2>3. It keeps the old bytes, once</h2>
     <p>A journal record arrives after the new bytes are on disk. The old ones are already gone. So Filex takes a checkpoint: on a file&rsquo;s first write of the day, it copies the current bytes.</p>

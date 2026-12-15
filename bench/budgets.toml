@@ -38,7 +38,7 @@ scroll_fps = 60
 
 [scan]
 # A full walk of 100,000 files with an empty index. Measured 2026-12-14: 12.5 to 14.8 s.
-# W2 gate runs under build load took 26.6 to 30.1 s; the budget has room for both.
+# W2 gate runs under build load took 26.6 to 31.3 s; the budget has room for both.
 # "Cold" means an empty index; the page cache is warm because the corpus was just made.
 # This is the plain walk. The MFT fast path is W12 and must beat this number.
 files = 100000
@@ -46,7 +46,7 @@ seconds = 180
 
 [watch]
 # A file changes on disk to a ledger line, journal path. Built in W2.
-# Measured 2026-12-15: 0.8 and 0.9 ms over two runs. See PERF.md.
+# Measured 2026-12-15: 0.6 to 1.4 ms over five runs. See PERF.md.
 change_to_ledger_ms = 100
 # Events that may be dropped during a 4,000 file copy. Always zero.
 lost_events = 0

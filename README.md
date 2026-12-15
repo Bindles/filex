@@ -4,7 +4,7 @@
 
 Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
 
-[Website](https://bindles.github.io/filex/) · [How it works](https://bindles.github.io/filex/how.html) · [Why](https://bindles.github.io/filex/why.html) · [Build log](https://bindles.github.io/filex/blog/first-week.html)
+[Website](https://bindles.github.io/filex/) · [How it works](https://bindles.github.io/filex/how.html) · [Why](https://bindles.github.io/filex/why.html) · [Build log](https://bindles.github.io/filex/blog/)
 
 ## The promise
 
@@ -23,19 +23,19 @@ Filex is an early build. This table is the truth, not the roadmap.
 | CLI `filexd` (21 commands) | works |
 | GPUI window | one screen, reads the index, 199 ms cold start |
 | Speed guard `filex-bench` | works: 100,000 file corpus, gate green, 10 checks |
-| Live watcher: journal into the index | works: `filexd watch`, 0 lost in a 4,000 file copy |
+| Live watcher: journal into the index | works: `filexd watch`, 300 files and 50 deletes live with 0 missing; 0 lost in a 4,000 file bench |
 | Tray, hotkey, one-click Pause and Resume | next |
 | Five of the six screens | next |
 
 ## The numbers
 
-Measured on one Windows 11 PC on 14 December 2026, release build. This table is a snapshot. The log is [`PERF.md`](PERF.md); the only budgets are in [`bench/budgets.toml`](bench/budgets.toml).
+Measured on one Windows 11 PC on 14 and 15 December 2026, release build. This table is a snapshot. The log is [`PERF.md`](PERF.md); the only budgets are in [`bench/budgets.toml`](bench/budgets.toml).
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files, empty index | 12.8 s (29 to 30 s under build load) |
-| Search p95, 100,000 files | 13.7 to 20.5 ms (load varies) |
-| Change on disk to ledger line | 0.9 ms |
+| Scan 100,000 files, empty index | 12.8 s on a quiet disk; 26 to 31 s under load |
+| Search p95, 100,000 files | 13.3 to 22.0 ms (load varies) |
+| Change on disk to ledger line | 0.6 to 1.4 ms (load varies) |
 | Change journal read | 28.5M records/s |
 | App on disk | 9.4 MB |
 | Window memory | 60 MB |

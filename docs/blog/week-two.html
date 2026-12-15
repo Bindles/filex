@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 02: the journal becomes the index — Filex</title>
+<meta name="description" content="Week two: the NTFS journal feeds the index. A v4 bug, a gap walked end to end, and the three bugs a review found before the commit.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 02</p>
+    <h1>The journal becomes the index.</h1>
+    <p class="meta">15 December 2026 &middot; 6 minutes &middot; Bindles</p>
+
+    <p>Last week the journal reader ran at 28.5M records a second. It was fast and it was useless: nothing listened. This week a change on disk becomes a row, a ledger line and a moving cursor while the app runs.</p>
+    <p>Two commands carry it. <code>filexd watch</code> follows the journal live. <code>filexd catchup</code> reads what happened while nothing ran, then stops. The window starts the same loop when it opens.</p>
+
+    <h2>The first live run stopped on a record it could not read</h2>
+    <p>The message was plain: <code>the journal gave an unreadable record at 20301127616; the cursor stays there</code>. The parser was new and the volume was not.</p>
+    <p>This volume offers record versions 2 to 4. A read that asks for versions 2 and 3 gets no version 4 records. Windows then leaves their bytes out of the stream, and the USNs jump by one record. A parser that demands a contiguous USN stops.</p>
+    <p>The fix reads v2, v3 and v4, and walks a buffer by record length. A guessed offset is now only the fallback for a read that starts mid-record. One week, one lesson: the journal is a stream of records, not a queue of equal items.</p>
+
+    <h2>A gap, walked on purpose</h2>
+    <p>The journal can wrap. Then the first record Filex wants is gone, and no reader can invent it. The rule is: say so, check the folders, keep going.</p>
+    <p>We pushed the stored cursor below the journal&rsquo;s first record and made one file. The watcher reported a gap, walked 1 of 1 remembered folders and saw 251 files. The new file got its row. One <code>gap</code> line went in the ledger. The next catch-up read forward with no gap and no repeat.</p>
+    <p>A gap costs a walk. It does not cost data, and it does not pass in silence.</p>
+    <blockquote><p>A fast reader is not a working watcher. The cursor has to move with the rows, or the same change comes back.</p></blockquote>
+
+    <h2>One transaction, or nothing</h2>
+    <p>Every change writes the row, the ledger line and the journal cursor in one transaction. A crash before the commit leaves all three out. A crash after it leaves all three in. The cursor never passes a change that was not stored.</p>
+    <p>The bench copies 4,000 files and feeds the new records through the same apply path: 4,500 events in all, 0 lost. Then it deletes 500: 0 lost. A single change reaches the ledger in about a millisecond.</p>
+
+    <h2>Then the review found what the tests did not</h2>
+    <p>Before the commit, a reviewer went through the week&rsquo;s code. Three findings were real.</p>
+    <ul>
+      <li><strong>A folder move without admin left dead paths.</strong> Windows sends a number, not a name, so the rows below the folder stayed at the old path and search handed out a path that no longer existed.</li>
+      <li><strong>One rename wrote two lines.</strong> The journal sends an old name and a new name. Both can land in one read, or one each. The second line said the file moved to where it already was.</li>
+      <li><strong>Name-less changes flooded the ledger.</strong> On a normal account every record is name-less. One short run wrote more &ldquo;no name&rdquo; lines than real events.</li>
+    </ul>
+    <p>The fixes are small. A folder move now walks the new folder and puts every known file back under its real path, by file number. One folder move writes one line. Name-less changes write one line per five minutes with a running count. A lock file, opened so that only one process can hold it, stops the app and the command line from reading the same cursor.</p>
+    <p>I checked the folder fix by hand: a folder renamed with no admin, one move line, the row at the new path, and search found it there.</p>
+
+    <h2>The numbers</h2>
+    <ul>
+      <li>Tests: 35, all pass.</li>
+      <li>Gate: 10 checks, 0 failed.</li>
+      <li>4,000 file copy with the watcher live: 0 lost. 500 deletes: 0 lost.</li>
+      <li>Change on disk to ledger line: about 1 ms (0.6 to 1.4 across five bench runs).</li>
+      <li>App on disk: 9.4 MB.</li>
+    </ul>
+    <p>One number moved the wrong way. Search p95 went from 13.7 to 22.0 ms across five gate runs, and p50 from 8.8 to 14.2 ms, against a p50 budget of 15. No search code changed; the runs shared the machine with a build and the watcher bench. The budget is 50 ms, so the gate stays green. It is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a> with the rest.</p>
+
+    <h2>What this does not do yet</h2>
+    <p>The window reads its rows at open. The index is current while it runs, but the list on screen does not redraw on a change. The live list is week seven.</p>
+    <p>The watcher follows the volume it booted from, with one loop and one cursor. A second drive is a later week. A pause switch comes later.</p>
+
+    <h2>Next</h2>
+    <p>Week three is the watched roots and the journal fallback: a way to choose folders, and a second watcher for folders that NTFS does not cover. The tray and Pause come later.</p>
+    <p>The repo is public. Run the gate yourself before you believe a number on this page.</p>
+
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

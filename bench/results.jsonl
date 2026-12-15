@@ -1,6 +1,6 @@
-{"measure":"scan_cold","files":100000,"ms":26592.0,"seconds":26.59,"added":100000,"changed":0,"moved":0,"missing":0}
-{"measure":"scan_warm","files":100000,"ms":3449.1,"seconds":3.45,"added":0,"changed":0,"moved":0,"missing":0}
-{"measure":"search","files":100000,"queries":500,"p50_ms":8.81,"p95_ms":13.7,"p99_ms":15.67,"max_ms":24.02,"hits_avg":50.0}
-{"measure":"watch","files":4000,"events":4500,"lost":0,"deleted":500,"delete_lost":0,"burst_ms":626.0,"drain_ms":876.2,"to_ledger_ms":0.9}
-{"measure":"binary","mb":9.16}
+{"measure":"scan_cold","files":100000,"ms":31312.9,"seconds":31.31,"added":100000,"changed":0,"moved":0,"missing":0}
+{"measure":"scan_warm","files":100000,"ms":9004.1,"seconds":9.0,"added":0,"changed":0,"moved":0,"missing":0}
+{"measure":"search","files":100000,"queries":500,"p50_ms":11.97,"p95_ms":20.63,"p99_ms":25.44,"max_ms":31.85,"hits_avg":50.0}
+{"measure":"watch","files":4000,"events":4500,"lost":0,"deleted":500,"delete_lost":0,"burst_ms":579.0,"drain_ms":739.6,"to_ledger_ms":0.6}
+{"measure":"binary","mb":9.4}
 {"measure":"gate","checks":10,"failed":0,"ok":true}
