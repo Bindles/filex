@@ -14,7 +14,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W2 | 2026-12-15 | — (no UI change) | — | not built | 13.3 to 22.0 ms p95 | 26.6 to 31.3 s cold / 3.45 to 9.0 s warm | 9.4 MB | watch: 0 lost in 4,000, 0.6 to 1.4 ms to ledger; gate 10 of 10, five runs |
 | W3 | 2026-12-15 | — (no UI change) | — | not built | 14.9 ms p50 / 23.5 ms p95 | 29.4 s cold | 9.4 MB | roots and exclusions; fallback watcher; gate 10 of 10; p50 budget raised to 20 ms |
 | W3 | 2026-12-15 | — (no UI change) | — | not built | 13.3 ms p50 / 19.9 ms p95 | 30.2 s cold | 9.4 MB | W3 remainder: app starts fallback for roots without a journal; targeted rescan; 47 tests; gate 10 of 10 |
-| W4 | — | — | — | — | — | — | — | gate 1 |
+| W4 | 2026-12-15 | 254 to 272 ms quiet (334 and 477 loaded, empty DB) | 58.1 to 60.0 MB ws / 68.3 to 71.3 MB private | 35.1 MB settled; 36.3 to 37.5 MB at 5 s (14.1 MB private settled) | 8.7 to 8.9 ms p50 / 14.1 to 14.2 ms p95 | 13.7 to 14.6 s cold | 9.46 MB | shell: mutex, tray, hotkey, GPU release; warm open 118 to 155 ms across probes (162 to 172 loaded); gate 10 of 10 |
 | W5 | — | — | — | — | — | — | — | |
 | W6 | — | — | — | — | — | — | — | |
 | W7 | — | — | — | — | — | — | — | |
@@ -141,6 +141,35 @@ Three facts from the bench:
 2. **"Cold" means an empty index, not a cold disk.** The corpus was just written, so the page cache is warm. A scan after a reboot will be slower. The budget of 180 s has room for that; the measured 12.5 s is the shape of the number, not the worst case.
 3. **The warm scan still costs 3.4 s.** It opens every file for its id. That is the price of identity on 100,000 files, and it is the number W12's MFT path must beat.
 
+## W4 detail — 15 December 2026
+
+Machine: this PC, Windows 11 26H2 (build 26300), release build. Empty temporary database and isolated `FILEX_HOME`; memory from `Get-Process` (`WorkingSet64` / `PrivateMemorySize64`). The shell is a hidden Win32 window (`FilexShell`) on the GPUI main thread: a named mutex guards one instance, `Shell_NotifyIconW` owns the tray icon, and `RegisterHotKey` binds Ctrl+Shift+Space. Closing the last window calls `App::request_windowing(Headless)`; opening again calls `request_windowing(Windowed)`.
+
+| Measure | Value | How |
+|---|---|---|
+| Tray icon present | `Shell_NotifyIconGetRect` returned `S_OK` with a taskbar rect | probe |
+| Single instance, in tray | second launch woke the first window, exit 0, 17 ms wall | probe |
+| Single instance, window open | second launch exited in 14 ms; first window stayed, `warm_open_ms=0` | probe |
+| Cold start | 254 to 272 ms quiet; 334 and 477 ms while loaded right after a build, empty database | app counters |
+| Window open | 58.1 to 60.0 MB working set / 68.3 to 71.3 MB private | `Get-Process` |
+| Tray with GPU session kept (comparison) | 56.5 MB working set / 67.0 MB private, flat after 11 s | probe |
+| Tray with GPU session detached | 36.1 to 37.5 MB working set / 26.7 to 33.0 MB private after 5 s; 34.9 to 35.1 MB working set / 14.0 to 14.5 MB private settled (about 11 s) | probe |
+| Warm reopen, all paths | 118 to 138 ms quiet in the first probe; 133 to 155 ms in a later recheck; 162 to 172 ms while loaded right after a build; 137 ms hotkey in the final probe | `warm_open_ms`, `warm_first_render_ms` |
+| Warm reopen, tray click | 126 to 127 ms | same |
+| Warm reopen, second launch | 123 to 124 ms | same |
+| Warm reopen, DirectComposition off | 133 to 149 ms over three reopens | probe with `GPUI_DISABLE_DIRECT_COMPOSITION=1` |
+| Warm open breakdown | GPU attach 96 ms, window build 29 ms, rows 0 ms | app counters |
+| D3D11 device creation alone | 94 to 102 ms per call after warm-up; 120 to 127 ms on the first call | direct `D3D11CreateDevice` calls from a short Python probe, with no window or app code |
+| Tray menu | Open and Quit work; Pause and Resume are grayed until W5 | code; Quit path verified by message |
+| Quit | process exited; hidden shell window and tray icon gone | probe |
+| Gate | 10 checks, 0 failed over two runs; search p50 8.7 to 8.9 ms, p95 14.1 to 14.2 ms; cold scan 13.7 to 14.6 s; binary 9.46 MB; tests 48 pass | `filex-bench gate`, `cargo test` |
+
+Three facts from the spike:
+
+1. **The renderer release is real, but it is a platform release.** Dropping the window alone leaves GPUI's shared D3D11 session alive: the tray stays at 56.5 MB working set / 67.0 MB private. Calling `request_windowing(Headless)` drops that session too, and the tray settles at 35.1 MB working set / 14.1 MB private. That fits the 40 MB tray budget, and sits far below the 58 to 60 MB window.
+2. **The price is warm open.** Reattaching the GPU session rebuilds the shared D3D11 device: 96 ms of the 126 ms reopen, with 29 ms for the window and renderer. A direct `D3D11CreateDevice` call measured 94 to 102 ms per call after warm-up (120 to 127 ms on the first call), for feature levels 11.1 down to 10.1. Device creation alone leaves almost no room in the 100 ms budget. The measured 118 to 155 ms across probes (162 to 172 ms under load) misses the 100 ms warm-open budget and the 40 ms first-frame budget. With the GPU session kept, warm open is 30 ms, but the tray cannot go below 56.5 MB. `GPUI_DISABLE_DIRECT_COMPOSITION=1` did not help: warm open measured 133 to 149 ms. Both laws cannot hold with GPUI 0.3.0 as built; W4 keeps the light tray and records the miss.
+3. **No new crate and no `run_embedded` hop.** `Application::run_embedded` never returns on Windows because its loop blocks in `GetMessageW`. A hidden Win32 window created on the GPUI main thread gets tray, hotkey and second-instance messages in GPUI's existing message loop; `AsyncApp` stored in a thread-local calls back into the app. The `gpui-hotkey` crate is not started.
+
 ## Budget changes
 
 Every change to a budget needs an entry here, with a reason.
@@ -152,3 +181,4 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-15: new budget `[watch] burst_files = 4000`. Reason: the gate now checks lost events on a copy, and the copy needs a size in the one place numbers live. 4,000 is the number ROADMAP §2.2 and DESIGN name. The bench deletes one in eight after the copy and checks those rows too. Measured: 0 lost, 0.9 ms to the ledger.
 - 2026-12-15: no number changed. The journal floor of 1M records/s held at 8.3M on a busy disk, over a full 297,649 record read.
 - 2026-12-15: `[search] p50_ms` 15 → 20. Reason: the same 100,000 file search, with no search change since W1, measured p50 8.8 ms on a quiet disk and 12.6 to 15.1 ms on a busy one. The gate failed once at 15.08 ms and passed at 14.9 ms. The old number guarded a quiet-run measurement, not the machine a user has. p95 stays at 50 ms.
+- 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.

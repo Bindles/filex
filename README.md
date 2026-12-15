@@ -27,7 +27,8 @@ Filex is an early build. This table is the truth, not the roadmap.
 | Watch roots and exclusions | works: `filexd roots add|remove`, `filexd exclude add|remove`; scan and watch honor them |
 | Fallback watcher (no journal) | works: `filexd watch --fallback <folder>`; the app starts it for roots without a journal |
 | Targeted rescan | works: a gap or fallback overflow queues folders; `filexd rescan [folder]` walks only them |
-| Tray, hotkey, one-click Pause and Resume | next |
+| Tray, hotkey, single instance | works: tray icon (Open and Quit; Pause and Resume wait for W5), Ctrl+Shift+Space, one instance; closing the window stays in the tray and releases the GPU session |
+| One-click Pause and Resume | next |
 | Five of the six screens | next |
 
 ## The numbers
@@ -40,10 +41,12 @@ Measured on one Windows 11 PC on 14 and 15 December 2026, release build. This ta
 | Search p95, 100,000 files | 13.3 to 33.7 ms (load varies; p50 8.8 to 20.5 ms) |
 | Change on disk to ledger line | 0.6 to 2.0 ms (load varies) |
 | Change journal read | 28.5M records/s |
-| Tests | 47 pass; speed gate 10 checks |
-| App on disk | 9.4 MB |
-| Window memory | 60 MB |
-| Cold start | 199 ms |
+| Tests | 48 pass; speed gate 10 checks |
+| App on disk | 9.46 MB |
+| Window memory | 58 to 60 MB |
+| Tray memory | 35 to 38 MB working set (14 MB private settled) |
+| Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |
+| Cold start | 199 to 272 ms quiet; up to 477 ms under load (budget 300 ms) |
 
 ## Build and run
 
@@ -63,6 +66,8 @@ named in the ledger. `filexd log` shows what happened.
 
 `Filex.exe` reads `%LOCALAPPDATA%\Filex\filex.db` unless `FILEX_DB` points elsewhere.
 
+`Filex.exe` runs one instance per session. Closing the window leaves Filex in the tray with the GPU session released. Press `Ctrl+Shift+Space` or use the tray icon to reopen it; quitting is in the tray menu. A second `Filex.exe` launch wakes the first window and exits. The Pause and Resume tray entries are grayed until W5.
+
 ### Watched folders, exclusions and the fallback
 
 Filex keeps two lists in `meta`: the folders to watch and the names to leave out.
@@ -81,7 +86,7 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 - **Fallback watcher.** A network share, a non-NTFS disk, or a volume whose journal cannot be opened cannot be covered by the journal reader. `filexd watch --fallback <folder>` watches such a folder with `ReadDirectoryChangesW` (raw Win32 calls, no new crate). It uses the same record shape and apply path, writes ledger lines with source `fallback`, and never touches the journal cursor. The app starts the same watcher for each root whose volume has no readable journal and walks those roots once at startup to cover changes made while it was closed.
 - **Rescan.** A journal gap queues the watched roots; a fallback buffer overflow queues its folder. `filexd rescan` walks the queued branches; `filexd rescan <folder>` adds that branch to the queue and walks the queue. A fallback overflow writes one `gap` line first, then walks its folder again.
 
-Limits today: the window has no root picker; the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share.
+Limits today: the window has no root picker; the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray.
 
 ### The speed guard
 

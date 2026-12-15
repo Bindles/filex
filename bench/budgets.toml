@@ -10,15 +10,19 @@
 #   R3  any number that looks too good is measured twice, by two methods
 
 [meta]
-updated = "2026-12-14"
+updated = "2026-12-15"
 machine = "this PC, Windows, rustc 1.100.1"
 profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
-state = "cold start, binary, memory, journal read, scan, search and watch measured; the rest are targets until their week lands"
+state = "cold start, binary, memory (window and tray), journal read, scan, search and watch measured; warm open measured at 118-155 ms across probes and misses its target; the rest are targets until their week lands"
 
 [start]
 # measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
+# W4 2026-12-15: 254 to 272 ms with the shell, empty DB.
 cold_to_first_frame_ms = 300
-# not built yet: the hotkey path with the process already warm (W4-W5)
+# W4 spike 2026-12-15: tray -> window measured 118 to 155 ms across probes with the GPU session detached
+# (96 ms rebuild, 29 ms window); a direct D3D11CreateDevice call alone takes 94 to 102 ms.
+# With the session kept it is 30 ms, but the tray stays 56.5 MB.
+# Budgets below stay; W4 misses them. See PERF.md.
 warm_open_to_last_screen_ms = 100
 warm_open_to_first_frame_ms = 40
 
@@ -63,11 +67,12 @@ burst_files = 4000
 read_records_per_s = 1000000
 
 [memory]
-# with a window open, measured 60.5 MB on W0.
+# with a window open, measured 58.1-60.0 MB working set on W4 (60.5 MB on W0).
 window_mb = 90
-# tray only, no window. One number, not two. 12 MB is a stretch goal, not a budget.
-# W4 spiked whether the renderer can be released; if it cannot, this stays 35.
-tray_mb = 35
+# tray only, no window, GPU session detached. Measured 36.1-37.5 MB working set 5 s after close,
+# settling to about 35 MB working set / 14 MB private at about 11 s. Raised 35 -> 40 on 2026-12-15.
+# 12 MB is a stretch goal, not a budget. See PERF.md.
+tray_mb = 40
 
 [cpu]
 # 60 second average, tray only, no changes happening.

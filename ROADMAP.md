@@ -21,10 +21,10 @@ Where the code stands today, so the plan starts from the truth:
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
 | CLI `filexd` | built: scan, rescan, journal, catchup, watch, roots, exclude, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
 | GPUI window | built: reads the index, draws a virtualised Timeline, 199 ms cold start |
-| Tests | 47, all pass |
+| Tests | 48, all pass |
 | Live watcher | built: `filexd watch`, journal into rows and ledger |
 | Open events and real session length | missing |
-| Tray, global hotkey, single instance | missing |
+| Tray, global hotkey, single instance | built: named mutex, tray icon (Open and Quit), Ctrl+Shift+Space; Pause and Resume wait for W5 |
 | Pause and Resume as a state | missing |
 | Watch roots and exclusions | built: `filexd roots`, `filexd exclude`; scan and watch honor them; the window lists the roots, with no picker yet |
 | Fallback watcher | built: `ReadDirectoryChangesW`, `filexd watch --fallback <folder>`; the app starts it for roots without a journal |
@@ -211,13 +211,13 @@ Every week has an hour estimate. If a week needs more than 20 H, a whole task mo
 - [x] Tests: roots and exclusions (4), fallback records, live watch and app-path follow (3), live watch exclusions and folder delete (15 watch tests). No network-share test yet; a local folder stands in. (4 H)
 - Check: a local folder through the fallback produces ledger lines. **Met: create, write, rename and delete, with the journal cursor untouched.** The three remaining items are built: app fallback start, targeted rescan, live-path exclusion and folder-delete tests. A real network share is untested; a local folder stands in.
 
-#### W4 — 4–10 Jan · 20 H · the shell
-- [ ] Tray icon: Open, Pause, Resume, Quit. Try `gpui-tray`; if it does not fit gpui 0.3.0, use `tray-icon` directly. (5 H)
-- [ ] Global hotkeys with `Application::run_embedded` and a held `ApplicationHandle`, so the hotkey thread can post work into GPUI's thread. (5 H)
-- [ ] Single instance with a named mutex: a second launch opens the first window, then exits. (2 H)
-- [ ] **Spike:** can the renderer be released when the last window closes? Measure before and after, write the result in `PERF.md`, and set the tray number there. (4 H)
-- [ ] Start the `gpui-hotkey` crate, because this week needs it anyway. (4 H)
-- Check: tray memory inside the budget; hotkey shows the window in under 100 ms.
+#### W4 — 4–10 Jan · 20 H · the shell — in progress
+- [ ] Tray icon: Open, Pause, Resume, Quit. Raw Win32 `Shell_NotifyIconW` on a hidden shell window; Open and Quit work; Pause and Resume stay grayed placeholders until W5 owns their behavior. (5 H)
+- [x] Global hotkey: Ctrl+Shift+Space via `RegisterHotKey` on the shell window. Tray, hotkey and second-instance callbacks run on GPUI's main thread with no `run_embedded` (it blocks on Windows) and no new crate. (5 H)
+- [x] Single instance with a named mutex: a second launch opens the first window, then exits. (2 H)
+- [x] **Spike:** the renderer is released when the last window closes by calling `App::request_windowing(Headless)`. Tray settles at about 35 MB working set / 14 MB private (56.5 MB if the GPU session stays alive). Result and budget change are in `PERF.md`; tray budget raised 35 → 40 MB. (4 H)
+- [ ] Start the `gpui-hotkey` crate. Deferred: the shell window already gives the hotkey its main-thread hop without a crate. (4 H)
+- Check: tray memory inside the budget **met** (about 35 MB working set settled; 40 MB budget). Hotkey shows the window in under 100 ms **not met**: tray reopen measures 118 to 155 ms across probes after the GPU session is rebuilt (96 ms attach + 29 ms window), and a direct `D3D11CreateDevice` call alone takes 94 to 102 ms. Keeping the session makes reopen 30 ms, at 56.5 MB tray. Recorded in `PERF.md`.
 
 #### W5 — 11–17 Jan · 18 H · Pause, Resume, Undo, the clock
 - [ ] Pause writes a resume point: project, open files, one line of intent. Resume restores that screen. (4 H)

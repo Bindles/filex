@@ -947,7 +947,7 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
         checks.len(),
         failed
     );
-    eprintln!("  not measured here: start, timeline (W7), journal (filexd times it), memory and cpu (W4)");
+    eprintln!("  not measured here: start and memory (W4 spike in PERF.md), timeline (W7), journal (filexd times it), cpu");
 
     println!(
         "{}",

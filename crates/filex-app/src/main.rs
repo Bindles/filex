@@ -9,11 +9,20 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    rgb, size, uniform_list,
+    App, Bounds, Context, GraphicalEnvironment, QuitMode, SharedString, Window, WindowBounds,
+    WindowOptions, WindowingRequest, div, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_platform::application;
 use rusqlite::Connection;
+use std::sync::OnceLock;
+
+mod shell;
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
+}
 
 /// Pastel accents, as in DESIGN.md section 14.
 const ACCENTS: [u32; 5] = [0xf7b267, 0xb9a7e8, 0x8fd6b4, 0x9ec5e8, 0xf2a7c3];
@@ -31,6 +40,7 @@ struct Filex {
     roots: Vec<SharedString>,
     painted: bool,
     started: Instant,
+    warm_started: Option<Instant>,
 }
 
 fn db_path() -> std::path::PathBuf {
@@ -109,6 +119,9 @@ impl Render for Filex {
         if !self.painted {
             self.painted = true;
             println!("first_render_ms={}", self.started.elapsed().as_millis());
+            if let Some(warm) = self.warm_started {
+                println!("warm_first_render_ms={}", warm.elapsed().as_millis());
+            }
         }
 
         let rows = self.rows.len();
@@ -276,36 +289,102 @@ fn start_watcher() {
     });
 }
 
+/// Opens the window, or brings the open one forward. A warm open is measured
+/// from the tray click, the hotkey or the second launch that asked for it.
+fn open_window(
+    cx: &mut App,
+    started: Instant,
+    warm: Option<Instant>,
+    first: Option<(Vec<Row>, i64, Vec<SharedString>)>,
+) {
+    if let Some(handle) = cx.windows().into_iter().next() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if let Some(warm) = warm {
+            println!("warm_open_ms={}", warm.elapsed().as_millis());
+        }
+        cx.activate(true);
+        return;
+    }
+    // A closed window left the app headless. Attach the GPU session again.
+    if cx.graphical_environment().is_none() {
+        cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
+            .detach_and_log_err(cx);
+    }
+    let (rows, total, roots) = match first {
+        Some(data) => data,
+        None => load(),
+    };
+    let bounds = Bounds::centered(None, size(px(980.0), px(640.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Filex".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |_window, cx| {
+            println!("window_open_ms={}", started.elapsed().as_millis());
+            if let Some(warm) = warm {
+                println!("warm_open_ms={}", warm.elapsed().as_millis());
+            }
+            cx.new(move |_cx| Filex {
+                rows,
+                total,
+                roots,
+                painted: false,
+                started,
+                warm_started: warm,
+            })
+        },
+    )
+    .detach_and_log_err(cx);
+    cx.activate(true);
+}
+
+fn open_from_shell(cx: &mut App) {
+    let warm = shell::take_request().unwrap_or_else(Instant::now);
+    open_window(cx, process_start(), Some(warm), None);
+}
+
+fn quit_from_shell(cx: &mut App) {
+    shell::cleanup();
+    cx.quit();
+}
+
 fn main() {
     let started = Instant::now();
+    let _ = PROCESS_START.set(started);
+    // One instance per machine. A second launch asks the first for its window,
+    // then exits without touching the index or starting another watcher.
+    let Some(_instance) = shell::claim() else {
+        let woke = shell::wake_existing();
+        println!("second_instance=1 woke={woke}");
+        return;
+    };
     // One read, before the window exists.
     let (rows, total, roots) = load();
     println!("load_ms={}", started.elapsed().as_millis());
     start_watcher();
 
-    application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(980.0), px(640.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Filex".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |_window, cx| {
-                println!("window_open_ms={}", started.elapsed().as_millis());
-                cx.new(move |_cx| Filex {
-                    rows,
-                    total,
-                    roots,
-                    painted: false,
-                    started,
-                })
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    // Closing the last window leaves the process in the tray. Only Quit ends it.
+    application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            let async_app = cx.to_async();
+            shell::install(async_app, open_from_shell, quit_from_shell);
+            cx.on_app_quit(|_| async { shell::cleanup() }).detach();
+            cx.on_window_closed(|cx, _| {
+                println!("window_closed");
+                if cx.windows().is_empty() {
+                    // Keep the tray light: drop the GPU session until a window opens.
+                    cx.request_windowing(WindowingRequest::Headless)
+                        .detach_and_log_err(cx);
+                    println!("gpu_detached=1");
+                }
+            })
+            .detach();
+            open_window(cx, started, None, Some((rows, total, roots)));
+        });
 }
