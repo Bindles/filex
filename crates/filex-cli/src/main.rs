@@ -4,8 +4,8 @@
 
 use anyhow::{Context, Result};
 use filex_core::{
-    db, fallback, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake,
-    watch, Result as FResult,
+    db, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake, watch,
+    Result as FResult,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -318,64 +318,21 @@ fn main() -> Result<()> {
                     .map(PathBuf::from)
                     .context("usage: filexd watch --fallback <folder> [--seconds N]")?;
                 let seconds = number_after(rest, "--seconds").unwrap_or(10).max(1) as u64;
-                let serial = usn::Reader::open(volume)
-                    .map(|reader| reader.serial())
-                    .unwrap_or(0);
                 index::remember_root(&conn, &folder)?;
-                // Folder numbers by path. New folders are added as they are
-                // created, so a file inside one still gets its path.
-                let mut dirs = fallback::dirs_under(&folder);
-                let mut events = 0usize;
-                let mut failure: Option<anyhow::Error> = None;
-                // Apply each change as it arrives, the way the live loop does:
-                // a create must be seen while the file is still there.
-                let mut on = |record: usn::Record| {
-                    println!("{:<7} {}", record.kind(), record.name);
-                    let mut record = record;
-                    if let Some(parent) = dirs.get(&record.parent).cloned() {
-                        let full = format!("{}\\{}", parent.trim_end_matches('\\'), record.name);
-                        let live = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
-                        let known = dirs.values().any(|path| path.eq_ignore_ascii_case(&full));
-                        if live || known {
-                            // A folder is not a file row. The apply path takes
-                            // it from here: no file line for a folder delete.
-                            record.attributes |= 0x10;
-                            if live {
-                                let key = fallback::path_ref(Path::new(&full));
-                                dirs.insert(record.fid, full.clone());
-                                dirs.insert(key, full);
-                            } else {
-                                dirs.retain(|_, path| !path.eq_ignore_ascii_case(&full));
-                            }
-                        }
-                    }
-                    let mut lookup = |fid: &usn::FileRef| -> Option<String> { dirs.get(fid).cloned() };
-                    let one = [record];
-                    match watch::apply_fallback(&mut conn, volume, serial, &one, &mut lookup) {
-                        Ok(applied) => events += applied.events,
-                        Err(error) => {
-                            if failure.is_none() {
-                                failure = Some(error);
-                            }
-                        }
-                    }
-                };
-                let seen = fallback::watch(&folder, seconds, &mut on)?;
-                if let Some(error) = failure {
-                    return Err(error);
-                }
-                if seen.overflowed {
-                    // The law: a lost change is never silent.
-                    conn.execute(
-                        "INSERT INTO events(ts, kind, source, path) VALUES (?1, 'gap', 'fallback', ?2)",
-                        rusqlite::params![
-                            db::now(),
-                            "fallback watch buffer overflowed: some changes may be missing"
-                        ],
-                    )?;
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                let stop = move || std::time::Instant::now() >= end;
+                let run = watch::follow_fallback(
+                    &mut conn,
+                    &folder,
+                    &data,
+                    &stop,
+                    |record| println!("{:<7} {}", record.kind(), record.name),
+                    |_| {},
+                )?;
+                if run.overflowed {
                     println!("gap: the fallback buffer overflowed, some changes may be missing");
                 }
-                println!("{} changes -> {events} events", seen.changes);
+                println!("{} changes -> {} events", run.changes, run.applied.events);
                 return Ok(());
             }
 
@@ -431,6 +388,25 @@ fn main() -> Result<()> {
                 println!(
                     "stopped: {} batches, {} records -> {} events, {} gaps named",
                     followed.batches, totals[0], totals[1], followed.gaps
+                );
+            }
+        }
+
+        "rescan" => {
+            let queued: Vec<PathBuf> = match rest.first() {
+                Some(folder) => vec![PathBuf::from(folder)],
+                None => watch::dirty(&conn)?,
+            };
+            for folder in &queued {
+                watch::mark_dirty(&conn, folder)?;
+            }
+            if queued.is_empty() {
+                println!("nothing queued for a rescan");
+            } else {
+                let done = watch::rescan_dirty(&mut conn, &data)?;
+                println!(
+                    "rescanned {} of {} queued folders: {} files seen, {} folder(s) not there",
+                    done.walked, done.queued, done.files, done.gone
                 );
             }
         }
@@ -690,6 +666,7 @@ fn main() -> Result<()> {
                 "filexd — Filex command line\n\
                  \n\
                  scan <folder>            index a folder\n\
+                 rescan [folder]          walk queued or named dirty branches\n\
                  journal [--tail N]       the NTFS change journal\n\
                  journal --read           catch up from the stored cursor\n\
                  journal --all            read the whole journal and time it (the cursor stays)\n\

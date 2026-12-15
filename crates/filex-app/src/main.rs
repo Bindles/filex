@@ -217,13 +217,42 @@ impl Render for Filex {
 fn start_watcher() {
     std::thread::spawn(|| {
         let data = filex_core::data_dir();
-        // A second watcher on the same cursor would write every change twice.
-        let Some(_lock) = filex_core::watch::claim(&data) else {
-            return;
-        };
         let Ok(mut conn) = filex_core::db::open(&db_path()) else {
             return;
         };
+        // One watcher per machine: a second one would write every change twice.
+        let Some(_lock) = filex_core::watch::claim(&data) else {
+            return;
+        };
+        // A root the journal cannot cover gets the fallback watcher. Changes
+        // made while the app was closed are walked once, through the queue.
+        let roots = filex_core::index::roots(&conn).unwrap_or_default();
+        let mut fallback_roots = Vec::new();
+        for root in roots {
+            if root.exists() && !filex_core::watch::has_journal(&root) {
+                let _ = filex_core::watch::mark_dirty(&conn, &root);
+                fallback_roots.push(root);
+            }
+        }
+        if !fallback_roots.is_empty() {
+            let _ = filex_core::watch::rescan_dirty(&mut conn, &data);
+        }
+        for root in fallback_roots {
+            std::thread::spawn(move || {
+                let data = filex_core::data_dir();
+                let Ok(mut conn) = filex_core::db::open(&db_path()) else {
+                    return;
+                };
+                let _ = filex_core::watch::follow_fallback(
+                    &mut conn,
+                    &root,
+                    &data,
+                    &|| false,
+                    |_| {},
+                    |_| {},
+                );
+            });
+        }
         let volume = std::env::var("SystemDrive")
             .ok()
             .and_then(|drive| drive.chars().next())

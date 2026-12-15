@@ -16,16 +16,41 @@ pub struct Watching {
     pub overflowed: bool,
 }
 
+/// What the fallback watcher reports as it runs.
+pub enum Signal {
+    /// One change, in the shape the journal would send.
+    Change(usn::Record),
+    /// Windows dropped changes because the buffer filled. The caller must
+    /// write a gap line and look at the folder again.
+    Overflow,
+}
+
 /// Watches `root` for `seconds`, calling `on` for each change. Blocks the
 /// calling thread. Returns the count and whether the buffer overflowed.
 pub fn watch(root: &Path, seconds: u64, on: &mut dyn FnMut(usn::Record)) -> Result<Watching> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    watch_until(root, &|| std::time::Instant::now() >= deadline, &mut |signal| {
+        if let Signal::Change(record) = signal {
+            on(record);
+        }
+    })
+}
+
+/// Watches `root` until `stop` is true, calling `on` with every change and
+/// with an overflow as soon as it happens. One handle stays open the whole
+/// time, so no change falls between two calls.
+pub fn watch_until(
+    root: &Path,
+    stop: &dyn Fn() -> bool,
+    on: &mut dyn FnMut(Signal),
+) -> Result<Watching> {
     #[cfg(windows)]
     {
-        platform::watch(root, seconds, on)
+        platform::watch(root, stop, on)
     }
     #[cfg(not(windows))]
     {
-        let _ = (root, seconds, on);
+        let _ = (root, stop, on);
         anyhow::bail!("the fallback watcher needs Windows")
     }
 }
@@ -120,13 +145,13 @@ fn hash_path(path: &Path) -> u64 {
 
 #[cfg(windows)]
 mod platform {
-    use super::record_for;
+    use super::{record_for, Signal};
     use crate::usn;
     use anyhow::{bail, Result};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     type Handle = *mut c_void;
     const INVALID_HANDLE: Handle = -1isize as Handle;
@@ -213,8 +238,8 @@ mod platform {
 
     pub fn watch(
         root: &Path,
-        seconds: u64,
-        on: &mut dyn FnMut(usn::Record),
+        stop: &dyn Fn() -> bool,
+        on: &mut dyn FnMut(Signal),
     ) -> Result<super::Watching> {
         let name: Vec<u16> = root
             .as_os_str()
@@ -244,7 +269,6 @@ mod platform {
             bail!("make the wait event: Windows error {code}");
         }
 
-        let deadline = Instant::now() + Duration::from_secs(seconds);
         // 64 KB, held in words so the buffer is aligned the way Windows asks.
         let mut buffer: Vec<u32> = vec![0; 16 * 1024];
         let mut overlapped = Overlapped {
@@ -258,11 +282,9 @@ mod platform {
         let mut overflowed = false;
 
         loop {
-            let now = Instant::now();
-            if now >= deadline {
+            if stop() {
                 break;
             }
-            let remaining = (deadline - now).as_millis().min(u32::MAX as u128) as u32;
 
             unsafe { ResetEvent(event) };
             let mut returned = 0u32;
@@ -302,19 +324,30 @@ mod platform {
                     }
                     bail!("read a change in {}: Windows error {code}", root.display());
                 }
-                let waited = unsafe { WaitForSingleObject(event, remaining) };
-                if waited == WAIT_TIMEOUT {
+                // Wait in short slices, so a stop request ends the loop soon.
+                let mut cancelled = false;
+                loop {
+                    if stop() {
+                        cancelled = true;
+                        break;
+                    }
+                    let waited = unsafe { WaitForSingleObject(event, 200) };
+                    if waited == WAIT_OBJECT_0 {
+                        break;
+                    }
+                    if waited != WAIT_TIMEOUT {
+                        unsafe {
+                            CloseHandle(event);
+                            CloseHandle(handle);
+                        }
+                        bail!("wait for a change in {}: code {waited}", root.display());
+                    }
+                }
+                if cancelled {
                     unsafe { CancelIoEx(handle, &mut overlapped) };
                     let mut ignored = 0u32;
                     unsafe { GetOverlappedResult(handle, &mut overlapped, &mut ignored, 1) };
                     break;
-                }
-                if waited != WAIT_OBJECT_0 {
-                    unsafe {
-                        CloseHandle(event);
-                        CloseHandle(handle);
-                    }
-                    bail!("wait for a change in {}: code {waited}", root.display());
                 }
                 done = unsafe { GetOverlappedResult(handle, &mut overlapped, &mut got, 0) };
                 if done == 0 {
@@ -331,6 +364,7 @@ mod platform {
             // remember it and read on. The caller writes the gap line.
             if got == 0 {
                 overflowed = true;
+                on(Signal::Overflow);
                 continue;
             }
 
@@ -365,7 +399,7 @@ mod platform {
                         }
                     }
                     if !leaf.is_empty() {
-                        on(record_for(&full, &leaf, reason, ts));
+                        on(Signal::Change(record_for(&full, &leaf, reason, ts)));
                         count += 1;
                     }
                 }

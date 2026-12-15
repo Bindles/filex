@@ -97,3 +97,66 @@ fn a_change_in_a_watched_folder_becomes_a_record() {
         "no delete for b.md: {records:?}"
     );
 }
+
+#[test]
+fn follow_fallback_turns_a_change_into_a_row() {
+    if !cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("share");
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = dir.path().join("filex.db");
+    let data = dir.path().join("data");
+    {
+        let conn = filex_core::db::open(&db_path).unwrap();
+        filex_core::index::remember_root(&conn, &root).unwrap();
+    }
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let watched = root.clone();
+    let worker = std::thread::spawn(move || {
+        let mut conn = filex_core::db::open(&db_path).unwrap();
+        filex_core::watch::follow_fallback(
+            &mut conn,
+            &watched,
+            &data,
+            &|| stop_thread.load(std::sync::atomic::Ordering::Relaxed),
+            |_| {},
+            |_| {},
+        )
+        .map(|run| run.changes)
+        .map_err(|error| error.to_string())
+    });
+
+    // Give the watcher time to open the folder and start its first read.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(root.join("new.md"), "hello").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let result = worker.join().unwrap();
+    assert!(result.is_ok(), "follow_fallback failed: {result:?}");
+
+    let conn = filex_core::db::open(&dir.path().join("filex.db")).unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE path LIKE '%new.md' AND missing = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the new file became a row");
+    let events: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE source = 'fallback' AND kind = 'create'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 1);
+    assert!(
+        filex_core::usn::load_cursor(&conn, 'C').unwrap().is_none(),
+        "the journal cursor stays empty"
+    );
+}

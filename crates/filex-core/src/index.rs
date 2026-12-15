@@ -275,6 +275,23 @@ fn refill_search(conn: &Connection) -> Result<()> {
 
 /// Scans `root`, then writes the new state. Files are never changed on disk.
 pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) -> Result<Report> {
+    scan_with(conn, root, data_dir, budget, true)
+}
+
+/// A targeted rescan of one branch: the same walk, without adding the branch
+/// to the watched roots.
+pub(crate) fn rescan_branch(conn: &mut Connection, root: &Path, data_dir: &Path) -> Result<Report> {
+    let budget = crate::default_budget(root);
+    scan_with(conn, root, data_dir, budget, false)
+}
+
+fn scan_with(
+    conn: &mut Connection,
+    root: &Path,
+    data_dir: &Path,
+    budget: i64,
+    remember: bool,
+) -> Result<Report> {
     let plain_root = plain(root);
     let root = plain_root.as_path();
     projects::resolve(conn, root, 4)?;
@@ -452,6 +469,11 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
 
     // Anything under the root that the walk did not see has gone.
     let root_str = root.to_string_lossy().to_lowercase();
+    let root_with_sep = if root_str.ends_with('\\') {
+        root_str.clone()
+    } else {
+        format!("{root_str}\\")
+    };
     let known: Vec<(i64, String)> = {
         let mut stmt = tx.prepare("SELECT id, path FROM files WHERE missing = 0")?;
         let rows = stmt.query_map([], |row| {
@@ -460,7 +482,9 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for (id, path) in known {
-        if !path.to_lowercase().starts_with(&root_str) || seen.contains(&path) {
+        let lower = path.to_lowercase();
+        let under = lower == root_str || lower.starts_with(&root_with_sep);
+        if !under || seen.contains(&path) {
             continue;
         }
         tx.execute("UPDATE files SET missing = 1 WHERE id = ?1", params![id])?;
@@ -469,7 +493,9 @@ pub fn scan(conn: &mut Connection, root: &Path, data_dir: &Path, budget: i64) ->
     }
 
     db::set_meta(&tx, "last_scan", &ts.to_string())?;
-    remember_root(&tx, root)?;
+    if remember {
+        remember_root(&tx, root)?;
+    }
     if refill {
         db::set_meta(&tx, "fts_dirty", "0")?;
     }

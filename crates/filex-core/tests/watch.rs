@@ -663,3 +663,201 @@ fn a_folder_rename_moves_the_rows_under_it() {
     // The search row moved too, so a name search still lands on the file.
     assert_eq!(timeline::search(&conn, "new", 5).unwrap().len(), 1);
 }
+
+#[test]
+fn a_folder_delete_marks_the_rows_under_it_missing() {
+    let (_dir, mut conn, root, data) = setup();
+    let folder = root.join("project");
+    std::fs::create_dir_all(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("a.md"), "alpha").unwrap();
+    std::fs::write(folder.join("sub").join("b.md"), "beta").unwrap();
+    std::fs::write(root.join("keep.md"), "keep").unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut records = vec![record(
+        700,
+        ROOT,
+        "project",
+        usn::REASON_FILE_DELETE,
+        1_800_000_000,
+    )];
+    records[0].attributes = DIRECTORY;
+    let mut lookup = root_lookup(&root);
+    let applied = watch::apply(
+        &mut conn,
+        'C',
+        0x9c78,
+        cursor(100),
+        &records,
+        &mut lookup,
+    )
+    .unwrap();
+
+    assert_eq!(applied.ignored, 1, "{applied:?}");
+    assert_eq!(applied.events, 1, "{applied:?}");
+    // The folder is one delete line; its children are marked, not listed.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM events WHERE kind = 'delete' AND path LIKE '%project'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM files WHERE missing = 1"),
+        2
+    );
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM files WHERE missing = 0"),
+        1
+    );
+}
+
+#[test]
+fn an_excluded_path_is_left_out_of_the_live_journal() {
+    let (_dir, mut conn, root, data) = setup();
+    let modules = root.join("node_modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("b.js"), "b").unwrap();
+    std::fs::write(root.join("keep.tmp"), "t").unwrap();
+    std::fs::write(root.join("good.md"), "g").unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+    // Drop the scan rows so the live path must make them itself.
+    conn.execute("DELETE FROM files", []).unwrap();
+    conn.execute("DELETE FROM events", []).unwrap();
+    index::exclude(&conn, "node_modules").unwrap();
+    index::exclude(&conn, "*.tmp").unwrap();
+
+    let modules_text = modules.to_string_lossy().to_string();
+    let root_text = root.to_string_lossy().to_string();
+    let mut lookup = move |fid: &FileRef| match fid.low {
+        ROOT => Some(root_text.clone()),
+        55 => Some(modules_text.clone()),
+        _ => None,
+    };
+    let ts = 1_800_000_000;
+    let records = vec![
+        record(1001, 55, "b.js", usn::REASON_FILE_CREATE, ts),
+        record(1002, ROOT, "keep.tmp", usn::REASON_FILE_CREATE, ts),
+        record(1003, ROOT, "good.md", usn::REASON_FILE_CREATE, ts),
+    ];
+    let applied = watch::apply(
+        &mut conn,
+        'C',
+        0x9c78,
+        cursor(100),
+        &records,
+        &mut lookup,
+    )
+    .unwrap();
+
+    assert_eq!(applied.ignored, 2, "{applied:?}");
+    assert_eq!(applied.created, 1, "{applied:?}");
+    assert_eq!(applied.events, 1, "{applied:?}");
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 1);
+    let path: String = conn
+        .query_row("SELECT path FROM files", [], |row| row.get(0))
+        .unwrap();
+    assert!(path.ends_with("good.md"), "{path}");
+}
+
+#[test]
+fn an_excluded_path_is_left_out_of_the_fallback() {
+    let (_dir, mut conn, root, data) = setup();
+    let modules = root.join("node_modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("b.js"), "b").unwrap();
+    std::fs::write(root.join("good.md"), "g").unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+    conn.execute("DELETE FROM files", []).unwrap();
+    conn.execute("DELETE FROM events", []).unwrap();
+    index::exclude(&conn, "node_modules").unwrap();
+
+    let modules_text = modules.to_string_lossy().to_string();
+    let root_text = root.to_string_lossy().to_string();
+    let mut lookup = move |fid: &FileRef| match fid.low {
+        ROOT => Some(root_text.clone()),
+        55 => Some(modules_text.clone()),
+        _ => None,
+    };
+    let ts = 1_800_000_000;
+    let records = vec![
+        record(2001, 55, "b.js", usn::REASON_FILE_CREATE, ts),
+        record(2002, ROOT, "good.md", usn::REASON_FILE_CREATE, ts),
+    ];
+    let applied = watch::apply_fallback(&mut conn, 'C', 0x9c78, &records, &mut lookup).unwrap();
+
+    assert_eq!(applied.ignored, 1, "{applied:?}");
+    assert_eq!(applied.created, 1, "{applied:?}");
+    assert_eq!(applied.events, 1, "{applied:?}");
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 1);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM events WHERE source = 'fallback' AND kind = 'create'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_dirty_branch_is_rescanned_alone() {
+    let (_dir, mut conn, root, data) = setup();
+    let one = root.join("one");
+    // A name that starts with `one` must not be taken for a child of `one`.
+    let two = root.join("one-other");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    std::fs::write(one.join("a.md"), "a").unwrap();
+    std::fs::write(two.join("b.md"), "b").unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+
+    std::fs::write(one.join("after.md"), "after").unwrap();
+    std::fs::write(two.join("after.md"), "after").unwrap();
+    watch::mark_dirty(&conn, &one.join("deep")).unwrap();
+    assert_eq!(watch::dirty(&conn).unwrap().len(), 1);
+    watch::mark_dirty(&conn, &one).unwrap();
+    assert_eq!(
+        watch::dirty(&conn).unwrap().len(),
+        1,
+        "a parent replaces its children"
+    );
+    watch::mark_dirty(&conn, &one.join("deep")).unwrap();
+    assert_eq!(
+        watch::dirty(&conn).unwrap().len(),
+        1,
+        "a queued parent already covers a child"
+    );
+
+    let done = watch::rescan_dirty(&mut conn, &data).unwrap();
+    assert_eq!(done.queued, 1);
+    assert_eq!(done.walked, 1);
+    assert!(watch::dirty(&conn).unwrap().is_empty());
+
+    let paths: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT path FROM files").unwrap();
+        let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+        rows.collect::<rusqlite::Result<Vec<String>>>().unwrap()
+    };
+    assert!(
+        paths.iter().any(|path| path.ends_with("one\\after.md")),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|path| path.ends_with("one-other\\after.md")),
+        "the other branch is not walked: {paths:?}"
+    );
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM files WHERE missing = 1"),
+        0,
+        "a sibling with a longer name is not marked missing"
+    );
+    // A branch scan does not become a watched root of its own.
+    assert_eq!(index::roots(&conn).unwrap().len(), 1);
+}
+
+#[test]
+fn a_unc_path_has_no_journal_to_watch() {
+    assert!(!watch::has_journal(Path::new(r"\\server\share\work")));
+}

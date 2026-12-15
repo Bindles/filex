@@ -13,6 +13,7 @@
 //!   folders are walked again and the ledger gets one `gap` line. No guess.
 
 use crate::db::now;
+use crate::fallback;
 use crate::fsid;
 use crate::index;
 use crate::projects;
@@ -1022,6 +1023,123 @@ pub fn choose(stored: Option<Cursor>, data: &JournalData) -> Start {
     }
 }
 
+/// True when the journal on the root's volume can be read. A network share,
+/// a non-NTFS disk, or a volume with no readable journal returns false and
+/// needs the fallback watcher.
+pub fn has_journal(root: &Path) -> bool {
+    let Some(volume) = volume_of(root) else {
+        return false;
+    };
+    usn::Reader::open(volume).is_ok()
+}
+
+/// The drive letter of a path, when it has one. A UNC path has none.
+fn volume_of(root: &Path) -> Option<char> {
+    let path = index::plain(root);
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some((bytes[0] as char).to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// The branches queued for a targeted rescan, from `meta`.
+pub fn dirty(conn: &Connection) -> Result<Vec<std::path::PathBuf>> {
+    let Some(text) = crate::db::get_meta(conn, "rescan.queue")? else {
+        return Ok(Vec::new());
+    };
+    let list: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    Ok(list.into_iter().map(std::path::PathBuf::from).collect())
+}
+
+fn save_dirty(conn: &Connection, list: &[std::path::PathBuf]) -> Result<()> {
+    let text: Vec<String> = list
+        .iter()
+        .map(|path| index::plain(path).to_string_lossy().to_string())
+        .collect();
+    crate::db::set_meta(conn, "rescan.queue", &serde_json::to_string(&text)?)?;
+    Ok(())
+}
+
+/// Marks one branch dirty for a targeted rescan. A queued parent already
+/// covers a child, and a new parent replaces the children below it.
+pub fn mark_dirty(conn: &Connection, path: &Path) -> Result<()> {
+    let path = index::plain(path);
+    let text = path.to_string_lossy().to_string();
+    let lower = text.to_lowercase();
+    let child_prefix = if lower.ends_with('\\') {
+        lower.clone()
+    } else {
+        format!("{lower}\\")
+    };
+    let mut list = dirty(conn)?;
+    let covered = list.iter().any(|known| {
+        let known = known.to_string_lossy().to_lowercase();
+        known == lower || lower.starts_with(&format!("{known}\\"))
+    });
+    if covered {
+        return Ok(());
+    }
+    list.retain(|known| {
+        let known = known.to_string_lossy().to_lowercase();
+        known != lower && !known.starts_with(&child_prefix)
+    });
+    list.push(path);
+    save_dirty(conn, &list)
+}
+
+/// What a targeted rescan walked.
+#[derive(Clone, Debug, Default)]
+pub struct Rescanned {
+    pub queued: usize,
+    pub walked: usize,
+    pub files: usize,
+    pub gone: usize,
+}
+
+/// Walks only the queued branches, never every root. A branch leaves the
+/// queue only after its scan succeeds, so a crash or error keeps it queued.
+pub fn rescan_dirty(conn: &mut Connection, data_dir: &Path) -> Result<Rescanned> {
+    let queued = dirty(conn)?;
+    let mut out = Rescanned {
+        queued: queued.len(),
+        ..Default::default()
+    };
+    let mut remaining = queued;
+    while !remaining.is_empty() {
+        let path = remaining[0].clone();
+        if path.exists() {
+            let report = index::rescan_branch(conn, &path, data_dir)?;
+            out.walked += 1;
+            out.files += report.scanned;
+        } else {
+            out.gone += 1;
+        }
+        remaining.remove(0);
+        save_dirty(conn, &remaining)?;
+    }
+    Ok(out)
+}
+
+/// A fallback buffer overflow is a lost change, so it is never silent: the
+/// `gap` line comes first, then the queued folder is walked again.
+fn note_overflow(conn: &mut Connection, data_dir: &Path, root: &Path) -> Result<()> {
+    mark_dirty(conn, root)?;
+    index::add_event(
+        conn,
+        now(),
+        "gap",
+        "fallback",
+        None,
+        None,
+        "fallback watch buffer overflowed: some changes may be missing; the folder is queued for a rescan",
+        None,
+    )?;
+    rescan_dirty(conn, data_dir).map(|_| ())
+}
+
 /// Walks every watched folder, then says in the ledger that a gap happened.
 /// It never moves or deletes a file: a scan only reads and upserts.
 pub fn mark_gap(
@@ -1033,18 +1151,13 @@ pub fn mark_gap(
     from: i64,
 ) -> Result<String> {
     let roots = index::roots(conn)?;
-    let mut walked = 0usize;
-    let mut files = 0usize;
-    let mut gone = 0usize;
     for root in &roots {
-        if !root.exists() {
-            gone += 1;
-            continue;
+        if root.exists() {
+            mark_dirty(conn, root)?;
         }
-        let report = index::scan(conn, root, data_dir, crate::default_budget(root))?;
-        walked += 1;
-        files += report.scanned;
     }
+    let walked = rescan_dirty(conn, data_dir)?;
+    let gone = roots.len().saturating_sub(walked.walked);
 
     let text = if roots.is_empty() {
         format!(
@@ -1053,9 +1166,11 @@ pub fn mark_gap(
         )
     } else {
         let mut text = format!(
-            "journal gap ({}): walked {walked} of {} folders, {files} files seen",
+            "journal gap ({}): walked {} of {} folders, {} files seen",
             why.text(),
-            roots.len()
+            walked.walked,
+            roots.len(),
+            walked.files
         );
         if gone > 0 {
             text.push_str(&format!(", {gone} folder(s) not there"));
@@ -1069,6 +1184,101 @@ pub fn mark_gap(
     )?;
     usn::save_cursor(conn, volume, journal_id, from)?;
     Ok(text)
+}
+
+/// What one fallback watch did.
+#[derive(Clone, Debug, Default)]
+pub struct Fallbacked {
+    pub changes: usize,
+    pub overflowed: bool,
+    pub applied: Applied,
+}
+
+/// Watches one folder with the fallback watcher until `stop` is true. Each
+/// change is applied as it arrives, so a create is seen while the file is
+/// still there. A buffer overflow writes a `gap` line and walks the folder
+/// again. The journal cursor is never touched.
+pub fn follow_fallback(
+    conn: &mut Connection,
+    root: &Path,
+    data_dir: &Path,
+    stop: &dyn Fn() -> bool,
+    mut on_record: impl FnMut(&Record),
+    mut on_batch: impl FnMut(&Applied),
+) -> Result<Fallbacked> {
+    let root = index::plain(root);
+    let serial = serial_of(&root);
+    let mut dirs = fallback::dirs_under(&root);
+    let mut out = Fallbacked::default();
+    let mut failure: Option<anyhow::Error> = None;
+    let failed = std::cell::Cell::new(false);
+    let stop_all = || stop() || failed.get();
+
+    let watching = fallback::watch_until(&root, &stop_all, &mut |signal| {
+        if failure.is_some() {
+            return;
+        }
+        match signal {
+            fallback::Signal::Overflow => {
+                out.overflowed = true;
+                if let Err(error) = note_overflow(conn, data_dir, &root) {
+                    failure = Some(error);
+                    failed.set(true);
+                }
+            }
+            fallback::Signal::Change(record) => {
+                on_record(&record);
+                let mut record = record;
+                // A folder must carry the directory bit, or a deleted folder
+                // would look like a file row. New folders go into the map so
+                // files inside them still get a path.
+                if let Some(parent) = dirs.get(&record.parent).cloned() {
+                    let full = format!("{}\\{}", parent.trim_end_matches('\\'), record.name);
+                    let live = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
+                    let known = dirs.values().any(|path| path.eq_ignore_ascii_case(&full));
+                    if live || known {
+                        record.attributes |= FILE_ATTRIBUTE_DIRECTORY;
+                        if live {
+                            let key = fallback::path_ref(Path::new(&full));
+                            dirs.insert(record.fid, full.clone());
+                            dirs.insert(key, full);
+                        } else {
+                            dirs.retain(|_, path| !path.eq_ignore_ascii_case(&full));
+                        }
+                    }
+                }
+                let mut lookup = |fid: &FileRef| -> Option<String> { dirs.get(fid).cloned() };
+                let volume = volume_of(&root).unwrap_or('C');
+                let one = [record];
+                match apply_fallback(conn, volume, serial, &one, &mut lookup) {
+                    Ok(applied) => {
+                        out.applied.add(&applied);
+                        on_batch(&applied);
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        failed.set(true);
+                    }
+                }
+            }
+        }
+    });
+
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let watching = watching?;
+    out.changes = watching.changes;
+    out.overflowed |= watching.overflowed;
+    Ok(out)
+}
+
+/// The volume serial for a root's files, in the same hex text `fsid` writes.
+fn serial_of(root: &Path) -> u32 {
+    fsid::file_id(root)
+        .and_then(|id| id.split_once(':').map(|(serial, _)| serial.to_string()))
+        .and_then(|serial| u32::from_str_radix(&serial, 16).ok())
+        .unwrap_or(0)
 }
 
 /// What the start of a run did.
