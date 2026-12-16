@@ -311,6 +311,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 - [x] Keys sheet on `?` (W21); [ ] Narrator pass and system text scale/contrast not done.
 - [ ] Offline embedding trial (W19): decision for 1.0 is **no embedding model**. No model fits the 12 MB binary budget without a new runtime, so FTS5 + Rank stays. This is a decision, not a measurement; the spike was not run.
 - [x] Backup and export: whole index in one file and the way back (W23).
+- [x] Error paths (W23): a locked, read-only, simulated-full or corrupt index, a missing watched folder, an unavailable root in the nightly check, a failed undo copy and a missing journal volume each give one clean error; the app shows an index-error banner instead of an empty window. A real full disk and a real network share are not run.
 
 **Never**
 - Move, rename or reorganise a file on its own. Filex reads by default. Every write needs a click.
@@ -537,7 +538,7 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
 | Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23 |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -565,13 +566,16 @@ If §13 and `ROADMAP.md` disagree about order, the roadmap wins. §13 is the sha
 the engine, the watcher paths, the shell, all six screens, the speed guard, the
 scale tools, the snapshot budget with restore preview, apps, live collections,
 duplicates, first-run, crash note, update manifest check, backup and export,
+error paths (locked, read-only, simulated-full and corrupt index, missing folder
+and journal volume; clean CLI lines; an index-error banner in the window),
 "why this is here", writer confidence, the keys sheet, the About speed panel,
 the privacy page and the installer sources. What remains for 1.0: build and
 sign the MSI and test install, upgrade and uninstall on a clean VM; write 30
 real user queries and tune Rank against them; the embedding spike (decision for
 1.0 is no); Narrator and system text scale/contrast; battery, 4 GB laptop and
-two-machine gate runs; the ten-person beta; three-run release measurements and
-the signed release. One law is still a miss and several checks are not proven
+two-machine gate runs; the ten-person beta; a second machine, CPU measurement
+and the signed release (three release gate runs on this PC pass 12 of 12 each;
+start, memory and journal were not re-run three times). One law is still a miss and several checks are not proven
 on a real desktop: warm reopen from the tray (138–164 ms against 100 ms after the startup profile; 118–155 ms in W4),
 scroll frames with a person scrolling, the MFT fast path (needs Administrator),
 a real full-disk snapshot run, and the 10,000-row duplicate view (no app view).

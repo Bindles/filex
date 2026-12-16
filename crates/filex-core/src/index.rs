@@ -500,6 +500,12 @@ where
 {
     let plain_root = plain(root);
     let root = plain_root.as_path();
+    // A folder that is not there (offline share, removed drive, typo) must not
+    // scan as an empty folder: that would mark every indexed file below it
+    // missing. Say so and change nothing.
+    if !root.is_dir() {
+        anyhow::bail!("folder not found: {}", root.display());
+    }
     projects::resolve(conn, root, 4)?;
     let patterns = exclusions(conn)?;
 

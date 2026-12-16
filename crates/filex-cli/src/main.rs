@@ -125,7 +125,15 @@ fn refresh_all(conn: &mut Connection) -> FResult<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(error) = run() {
+        // One clean line, no Rust debug dump and no backtrace.
+        eprintln!("filexd: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = &args[1..];
@@ -165,13 +173,24 @@ fn main() -> Result<()> {
         "check" => {
             let report = check::nightly(&conn, db::now())?;
             println!(
-                "checked {} watched folders: {} files on disk, {} changed, {} on disk not indexed, {} indexed gone",
+                "checked {} watched folders{}: {} files on disk, {} changed, {} on disk not indexed, {} indexed gone",
                 report.roots,
+                if report.unavailable.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({} not available)", report.unavailable.len())
+                },
                 report.scanned,
                 report.changed,
                 report.on_disk_missing.len(),
                 report.in_index_gone.len()
             );
+            if !report.unavailable.is_empty() {
+                println!("watched folders not available (left out of this check):");
+                for root in &report.unavailable {
+                    println!("  {root}");
+                }
+            }
             if !report.on_disk_missing.is_empty() {
                 println!("on disk, not in the index:");
                 for path in report.on_disk_missing.iter().take(10) {
@@ -381,6 +400,9 @@ fn main() -> Result<()> {
                     .get(at + 1)
                     .map(PathBuf::from)
                     .context("usage: filexd watch --fallback <folder> [--seconds N]")?;
+                if !folder.is_dir() {
+                    anyhow::bail!("folder not found: {}", folder.display());
+                }
                 let seconds = number_after(rest, "--seconds").unwrap_or(10).max(1) as u64;
                 index::remember_root(&conn, &folder)?;
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
@@ -493,6 +515,9 @@ fn main() -> Result<()> {
                     .get(1)
                     .map(PathBuf::from)
                     .context("usage: filexd roots add <folder>")?;
+                if !folder.is_dir() {
+                    anyhow::bail!("folder not found: {}", folder.display());
+                }
                 index::remember_root(&conn, &folder)?;
                 println!("watching {}", folder.display());
             }
@@ -677,6 +702,9 @@ fn main() -> Result<()> {
         "setup" => {
             let folder = rest.first().context("usage: filexd setup <folder>")?;
             let path = PathBuf::from(folder);
+            if !path.is_dir() {
+                anyhow::bail!("folder not found: {}", path.display());
+            }
             index::remember_root(&conn, &path)?;
             println!("watching {}", path.display());
             println!("we never move your files.");

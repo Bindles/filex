@@ -33,12 +33,12 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W20 | 2026-12-16 | — | — | — | — | — | — | writer confidence (process 1.0, signature 0.7, unknown 0.3), majority writer in project view; 9 of 10 agent files labelled right (test) |
 | W21 | 2026-12-16 | — | — | — | — | — | — | keys sheet on `?`, Keys and About speed palette actions; Narrator and system text scale/contrast not done |
 | W22 | — | — | — | — | — | — | — | not done: battery, 4 GB laptop and two-machine tests need other hardware |
-| W23 | 2026-12-16 | — | — | — | — | — | — | export/import one-file backup with integrity check; full gate on two machines and disk-full/locked-DB/read-only error paths not done |
+| W23 | 2026-12-16 | — | — | — | — | — | — | export/import one-file backup with integrity check; error paths built and tested (13 new tests): locked, read-only, simulated-full and corrupt index, missing folder/volume, failed copy; CLI clean lines, app index-error banner; headless app run on a corrupt index: first frames 329 and 379 ms over two runs, no crash note; real full disk/share and two-machine gate not run |
 | W24 | 2026-12-16 | — | — | — | — | — | — | README install in 3 lines, keys table, uninstall steps; privacy page; "why is this here" section; not tested with a person |
 | W25 | — | — | — | — | — | — | — | not done: ten-person beta |
-| W26 | 2026-12-16 | — | — | — | — | — | — | About speed panel built; three-run release measurements, two-machine gate, signing and publish not done |
-| Startup | 2026-12-16 | 295–301 ms empty DB; 292–300 ms on the 100,000-file index (0.30 s; was 10.0–10.7 s to the window) | — (not re-measured) | — (not re-measured) | 4.7 ms p50 / 8.0 ms p95 (latest gate, quiet PC) | 3.78 s cold / 0.86 s warm (latest gate) | 10.22 MB | startup profile: five indexes, early-stop Today query, one Today read, cold row load and migration on one worker thread; warm open 138–164 ms, still misses 100 / 40 ms (see Startup profile) |
-| Scan 1M | 2026-12-16 | — | — | — | — | 3.78 s cold / 0.86 s warm (100k gate) | 10.22 MB | 1M scan re-run with the new scanner: 74.1–75.4 s cold / 14.7–16.7 s warm over two runs; 1,000,000 added, 0 missing; 7.3–7.5x faster cold and 8.5–9.7x faster warm than 553.4 s / 142.2 s before the speed pass; see 1,000,000-file scan |
+| W26 | 2026-12-16 | — | — | — | — | — | — | About speed panel built; three release gate runs pass 12/12 (scan 4.22–5.89 s cold / 1.02–1.89 s warm; search p50 4.67–9.58 ms / p95 8.12–30.01 ms; binary 10.23 MB); start, memory, journal and CPU not re-run three times; two-machine gate, signing and publish not done |
+| Startup | 2026-12-16 | 295–301 ms empty DB; 292–300 ms on the 100,000-file index (0.30 s; was 10.0–10.7 s to the window) | — (not re-measured) | — (not re-measured) | 4.7 ms p50 / 8.0 ms p95 (startup-profile gate, quiet PC) | 3.78 s cold / 0.86 s warm (startup-profile gate) | 10.22 MB at the time | startup profile: five indexes, early-stop Today query, one Today read, cold row load and migration on one worker thread; warm open 138–164 ms, still misses 100 / 40 ms (see Startup profile) |
+| Scan 1M | 2026-12-16 | — | — | — | — | 3.78 s cold / 0.86 s warm (100k startup-profile gate) | 10.22 MB at the time | 1M scan re-run with the new scanner: 74.1–75.4 s cold / 14.7–16.7 s warm over two runs; 1,000,000 added, 0 missing; 7.3–7.5x faster cold and 8.5–9.7x faster warm than 553.4 s / 142.2 s before the speed pass; see 1,000,000-file scan |
 
 ## W0 detail — 14 December 2026
 
@@ -209,19 +209,19 @@ Five facts from this block:
 ## W14–W24 detail — 16 December 2026
 
 Machine: this PC, Windows 11 26H2, release build. The 100,000-file corpus in
-300 projects. Latest gate run after the speed pass (W14–W24, audit fixes, polish
-and speed work).
+300 projects. Gate run after the speed pass (W14–W24, audit fixes, polish
+and speed work); the later W23 three-run gate is in its own section below.
 
 | Measure | Value | How |
 |---|---|---|
 | Tests | 98 pass (90 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
 | Gate | 12 checks, 0 failed, exit 0 | `filex-bench gate` |
-| Cold scan, 100,000 files | 3.78 s in the latest gate, after the startup profile (4.04 s in the gate before it, 4.08 s before the review fixes, 3.55 s earlier, 5.06 s standalone). Same-session A/B before the speed pass: 44.63 s old binary, then 24.63 s, then 17.46 s; earlier gates 80.6 s, 51.6 s, 45.7 s | gate + same-session A/B |
-| Warm scan, no change | 0.86 s in the latest gate (0.90 s before it, 1.50 s before the startup audit fixes, 1.29 s before the review fixes, 1.18 s standalone). Same-session A/B: 9.13 s old binary, then 1.49 s, then 1.36 s; earlier gates 9.4 s, 11.9 s, 14.3 s | gate + same-session A/B |
-| Search, 500 queries | p50 4.7 ms, p95 8.0 ms, p99 8.5 ms, max 9.0 ms, 50 hits each in the latest gate on a quiet PC. Earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms. Standalone after the polish changes: 4.64 / 8.08 ms and 4.66 / 8.19 ms. Search code did not change in the speed or startup passes (fact 7) | gate + `filex-bench search` |
-| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 1.7 ms to ledger in the latest gate (burst 0.55 s, drain 0.92 s; earlier runs 0.8 to 2.9 ms to ledger) | gate |
-| Timeline, 100,000 events | p50 0.14 ms, p95 0.19 ms, max 0.24 ms, 0 duplicates in the latest gate (earlier gates 0.15 / 0.20 / 0.34 ms, 0.24 / 0.32 / 0.92 ms, 0.24 / 0.35 / 2.27 ms, 0.26 / 0.81 / 2.46 ms, 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
-| `Filex.exe` on disk | 10.22 MB (budget 12 MB) | gate |
+| Cold scan, 100,000 files | 3.78 s in the startup-profile gate (4.04 s in the gate before it, 4.08 s before the review fixes, 3.55 s earlier, 5.06 s standalone). Same-session A/B before the speed pass: 44.63 s old binary, then 24.63 s, then 17.46 s; earlier gates 80.6 s, 51.6 s, 45.7 s | gate + same-session A/B |
+| Warm scan, no change | 0.86 s in the startup-profile gate (0.90 s before it, 1.50 s before the startup audit fixes, 1.29 s before the review fixes, 1.18 s standalone). Same-session A/B: 9.13 s old binary, then 1.49 s, then 1.36 s; earlier gates 9.4 s, 11.9 s, 14.3 s | gate + same-session A/B |
+| Search, 500 queries | p50 4.7 ms, p95 8.0 ms, p99 8.5 ms, max 9.0 ms, 50 hits each in the startup-profile gate on a quiet PC. Earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms. Standalone after the polish changes: 4.64 / 8.08 ms and 4.66 / 8.19 ms. Search code did not change in the speed or startup passes (fact 7) | gate + `filex-bench search` |
+| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 1.7 ms to ledger in the startup-profile gate (burst 0.55 s, drain 0.92 s; earlier runs 0.8 to 2.9 ms to ledger) | gate |
+| Timeline, 100,000 events | p50 0.14 ms, p95 0.19 ms, max 0.24 ms, 0 duplicates in the startup-profile gate (earlier gates 0.15 / 0.20 / 0.34 ms, 0.24 / 0.32 / 0.92 ms, 0.24 / 0.35 / 2.27 ms, 0.26 / 0.81 / 2.46 ms, 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
+| `Filex.exe` on disk | 10.22 MB at the time (10.23 MB after W23; budget 12 MB) | gate |
 | 30-query set | 30 of 30 sensible first results, p95 5.01 ms in the latest run (5.16 ms, 8.49 ms and 4.64 ms in earlier runs) | `filex-bench queries` |
 | 1M cold scan, empty index | 74.1 s and 75.4 s over two runs, 1,000,000 added, 0 changed/moved/missing (before the speed pass: 553.4 s) | `filex-bench scan`, separate 1M corpus |
 | 1M warm scan, no change | 14.7 s and 16.7 s over two runs, 0 changed (before the speed pass: 142.2 s) | same |
@@ -229,13 +229,13 @@ and speed work).
 
 Facts from this block:
 
-1. **Search still holds after the why line.** Adding "why this is here" first cost three queries per hit (search p50 21.4 ms in a loaded gate). One query per page then read the why-line inputs, and the polish change now reads path, project, snippet body and why-line inputs for all 50 hits in one query: two queries per page instead of 101. Latest gate p50 8.3 ms / p95 17.1 ms (earlier gate 8.6 / 25.9 ms); two standalone runs gave 4.64 / 8.08 and 4.66 / 8.19 ms, about the same as 4.6 / 7.9 ms before, so the index walk now holds the time. Machine load also changed across runs (scan cold 167 s → 59.5 s → 45.7 s → 51.6 s → 80.6 s).
+1. **Search still holds after the why line.** Adding "why this is here" first cost three queries per hit (search p50 21.4 ms in a loaded gate). One query per page then read the why-line inputs, and the polish change now reads path, project, snippet body and why-line inputs for all 50 hits in one query: two queries per page instead of 101. Gate at that time p50 8.3 ms / p95 17.1 ms (earlier gate 8.6 / 25.9 ms); two standalone runs gave 4.64 / 8.08 and 4.66 / 8.19 ms, about the same as 4.6 / 7.9 ms before, so the index walk now holds the time. Machine load also changed across runs (scan cold 167 s → 59.5 s → 45.7 s → 51.6 s → 80.6 s).
 2. **The 30-query set is synthetic.** `bench/queries.json` holds 30 single-word queries over the bench corpus; all 30 return a first hit that shows the expected word. Real user queries and Rank tuning are not done, so this is not Gate 5's real-query proof.
 3. **No new process or crate.** Apps, collections, duplicates, crash note, update check and backup are tables, queries and local files. The binary grew from 10.06 to 10.21 MB (budget 12 MB).
 4. **Fewer scans in the background.** The foreground title match now asks the FTS5 index for path tokens that start with a title word instead of `LIKE` over every path, so a tick does not read 100,000 paths. Duplicate groups use the `files_hash` index and one query for all groups on the page. Neither change was timed on its own; both remove a full scan from a path that runs on a timer or on a view open.
 5. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
 6. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
-7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Gate after the review fixes: 4.08 s / 1.50 s; latest gate after the startup profile: 3.78 s / 0.86 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was re-run with the new scanner: 74.1–75.4 s cold and 14.7–16.7 s warm over two runs (old: 553.4 s / 142.2 s); see "1,000,000-file scan". Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
+7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Gate after the review fixes: 4.08 s / 1.50 s; startup-profile gate: 3.78 s / 0.86 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was re-run with the new scanner: 74.1–75.4 s cold and 14.7–16.7 s warm over two runs (old: 553.4 s / 142.2 s); see "1,000,000-file scan". Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
 
 ## Startup profile — 16 December 2026
 
@@ -258,7 +258,7 @@ adds the named marks below; without it the app prints only its usual counters.
 | Warm breakdown, 100k index | GPU attach ~96 ms, rows 24 ms, Today 9.7–10.4 s twice, window build and renderer ~54–60 ms (device and window parts from W4; Today and rows from the app marks) | GPU attach 93–97 ms, rows 5 ms, Today 7–9 ms, window build and renderer 46–59 ms by subtraction, first frame 0–1 ms | `FILEX_TIMING` marks |
 | Cold breakdown, empty DB | not split; timing build reached the run callback at 176–185 ms and the window at 335–336 ms | platform and text system 41–50 ms; GPU attach and app connect ~117–125 ms (by subtraction); window build and renderer ~118–136 ms by subtraction; app data 0–1 ms; on the 100k index Today adds 5–6 ms on top of the worker | `FILEX_TIMING` marks |
 | Tests | 96 pass | 98 pass (90 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
-| Latest gate | 12 of 12, scan 4.08 s / 1.50 s, search 8.1 / 16.1 ms, binary 10.21 MB | 12 of 12, exit 0: scan 3.78 s cold / 0.86 s warm, search 4.7 / 8.0 ms, watch 1.7 ms, timeline 0.14 / 0.19 ms, binary 10.22 MB, queries 30 of 30 p95 5.01 ms | `filex-bench gate`, `queries` |
+| Gate after the startup profile | 12 of 12, scan 4.08 s / 1.50 s, search 8.1 / 16.1 ms, binary 10.21 MB | 12 of 12, exit 0: scan 3.78 s cold / 0.86 s warm, search 4.7 / 8.0 ms, watch 1.7 ms, timeline 0.14 / 0.19 ms, binary 10.22 MB, queries 30 of 30 p95 5.01 ms | `filex-bench gate`, `queries` |
 
 Why the 100,000-file index was slow:
 
@@ -351,8 +351,79 @@ Administrator).
 Not measured: a cold disk after a reboot (the corpus build left the page cache
 warm); a second machine; search, rank, timeline or the app on the 1M index;
 migration of an old-schema 1M index; write cost and size of the new indexes at
-1M; MFT scan (error 5 on this account). One PC, two runs, no budget number
-changed.
+1M; MFT scan (error 5 on this account). One PC, two runs, no budget number changed.
+
+## W23 error paths and three-run gate — 16 December 2026
+
+Machine: this PC, Windows 11 26H2, release build (rustc 1.100.1), 100,000-file
+corpus in 300 projects. The error-path change was built and tested, then the
+release gate was run three times in a row. No budget number changed.
+
+| Measure | Value | How |
+|---|---|---|
+| Tests | 111 pass: 97 core, 6 gpui-panes, 2 app, 1 crash test, 5 CLI error paths (was 98) | `cargo test --workspace` |
+| Error-path tests | 13 new: 7 core, 5 CLI, 1 app unit; all pass | `tests/error_paths.rs` in core and CLI, app unit test |
+| App on a corrupt index | index-error banner state set in the window (not viewed by a person); `db_error=create schema: file is not a database: Error code 26...`; load 1 ms, window open 379 ms, first frame 379 ms (329 ms in an earlier probe); process alive, no crash note, empty stderr | release `Filex.exe`, isolated home, output read, probe process stopped |
+| Gate run 1 | 12 checks, 0 failed: scan 4.22 s cold / 1.02 s warm; search p50 4.67 ms / p95 8.12 ms; watch 0 lost, 4.0 ms to ledger; timeline p95 0.20 ms; binary 10.23 MB | `filex-bench gate` |
+| Gate run 2 | 12 checks, 0 failed: scan 5.66 s cold / 1.89 s warm; search p50 9.14 ms / p95 17.39 ms; watch 0 lost, 1.5 ms to ledger; timeline p95 0.22 ms; binary 10.23 MB | same |
+| Gate run 3 | 12 checks, 0 failed: scan 5.89 s cold / 1.88 s warm; search p50 9.58 ms / p95 30.01 ms; watch 0 lost, 1.2 ms to ledger; timeline p95 0.21 ms; binary 10.23 MB | same |
+| Error messages, CLI | `filexd: folder not found: ...`; `filexd: attempt to write a readonly database: ...`; `filexd: create schema: file is not a database: ...`; exit 1, one line, no backtrace, no crash note | release `filexd.exe` on temp databases and folders |
+
+Facts from this block:
+
+1. **A missing folder no longer looks like a folder full of deletions.**
+   `index::scan` on a watched folder that was not there (offline share, removed
+   drive, typo) used to walk nothing, mark every indexed file below it missing,
+   write `missing` events and return "scanned 0 files". It now fails with
+   `folder not found` and changes nothing. `check::diff` / `check::nightly` now
+   name an unavailable watched folder (`unavailable` in the report and summary)
+   and leave its rows out of `in_index_gone`. The CLI `roots add` and `setup`
+   reject a missing folder, and the app's Add watched folder does the same; the
+   CLI `watch --fallback` now rejects a missing folder before it adds the root. A
+   failed undo copy (`snapshots::checkpoint_with_budget`) already failed the scan
+   and rolled the row back; a new test now pins that down.
+2. **Every failure is one clean line.** The CLI's `main` now prints
+   `filexd: {error}` and exits 1 instead of a Rust `Error:` debug dump. The app
+   keeps a `db_error` banner across every screen: "The index is not available:
+   ... Filex tries again when you act." A failed row read or Today/Rescue read
+   sets the same banner and clears the rows instead of showing the Welcome
+   screen; a successful read clears the banner only when the row list was also
+   read cleanly. A failed write through an open connection still shows the
+   existing status line. The 13 new tests cover: a
+   locked index (a second connection holds `BEGIN IMMEDIATE`), a read-only
+   `filex.db`, a full database simulated with SQLite's `PRAGMA max_page_count`,
+   a corrupt index file, a missing watched folder, an unavailable root in the
+   check, a failed undo copy, and a missing journal volume. No admin MFT error
+   and the four catch-up paths were already covered.
+3. **The app paints on a corrupt index.** The probe started the release
+   `Filex.exe` with `FILEX_DB` on a file that is not a database and an isolated
+   `FILEX_HOME`. It printed `db_error=create schema: file is not a database:
+   Error code 26: File opened that is not a database file`, `load_ms=1`,
+   `window_open_ms=379`, `first_render_ms=379` (an earlier probe before the
+   final cleanup measured 328 / 329 ms); the process stayed alive, stderr
+   was empty and no crash note was written. This checks counters and logs only:
+   the banner itself and the retry-on-action path were not exercised by a person.
+4. **Three release gate runs all pass.** Gates 1–3 in a row after the final
+   build: 12 checks, 0 failed each time. All budgets held with room. Cold scan
+   varied from 4.22 to 5.89 s (budget 180 s), warm from 1.02 to 1.89 s; search
+   p50 4.67–9.58 ms / p95 8.12–30.01 ms (budgets 20 / 50 ms; run 3's p95 of
+   30.01 ms is the widest spread and still under 50); timeline p95 0.20–0.22 ms
+   (budget 8 ms); watch 0 lost and 1.2–4.0 ms to ledger (budget 100 ms); binary
+   10.23 MB (budget 12 MB). The spread comes from this shared PC, not from a
+   code change: the error-path change adds one `is_dir` check per scan and
+   touches no search, watch or timeline path. Why the cold scan was slower
+   than the 3.78 s startup-profile gate was not profiled. Three runs from the
+   build before the final cleanup measured 12.89 / 6.01 / 5.21 s cold and 1.88
+   / 1.53 / 1.58 s warm; the numbers above are the final binary.
+5. **What is still not measured or run:** a real full disk (the full case is a
+   SQLite page cap, not a full volume), a real network share (the offline-folder
+   case stands in), a folder denied by ACLs (the read-only case is a read-only
+   `filex.db` file), and the full error-path checks on a second machine. Start,
+   memory and journal budgets were not re-run three times: start and memory are
+   from the Startup profile and W4, journal from W1; CPU is not measured. A
+   two-machine gate, the signed MSI, real-query tuning, Narrator and text scale,
+   battery and 4 GB laptop runs, and the beta are still open. No budget number
+   changed.
 
 ## Budget changes
 
@@ -373,3 +444,4 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-16: no number changed in a quiet re-run after the speed and polish commits (same release binaries). Gate: 12 checks, 0 failed (scan cold 8.19 s, warm 1.44 s; search p50 8.6 ms / p95 15.9 ms; timeline p95 0.44 ms; watch 0 lost; binary 10.21 MB). No budget number changed.
 - 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.
+- 2026-12-16: no number changed in the W23 error-path pass or in the three-run release gate. Tests 111 pass (13 new error-path tests). Three consecutive release gates on the final binary: 12 checks, 0 failed each (scan 4.22–5.89 s cold / 1.02–1.89 s warm; search p50 4.67–9.58 ms / p95 8.12–30.01 ms; timeline p95 0.20–0.22 ms; watch 0 lost, 1.2–4.0 ms to ledger; binary 10.23 MB). The full-disk test uses SQLite's page cap, not a full volume; a real network share was not run. No budget number changed.

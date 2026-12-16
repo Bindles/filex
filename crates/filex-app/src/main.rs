@@ -374,6 +374,9 @@ struct Filex {
     inbox_notes: Vec<NoteRowUI>,
     inbox_loaded: bool,
     watcher_off: bool,
+    // W23: a visible reason when the index cannot be read, never an empty window.
+    db_error: Option<SharedString>,
+    rows_ok: bool,
 
     // W9: Today bands, the Wake strip and the Rescue screen.
     today: Option<TodayUI>,
@@ -478,53 +481,69 @@ fn open_path(path: &str) {
     }
 }
 
+/// One short, plain line for an index error. Never a stack trace or a multi-line dump.
+fn one_line_error(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("unknown error").trim();
+    if line.is_empty() {
+        "unknown error".to_string()
+    } else {
+        line.to_string()
+    }
+}
+
+fn index_error(error: &anyhow::Error) -> String {
+    one_line_error(&format!("{error:#}"))
+}
+
+/// The Welcome screen is only for a working, empty index.
+fn welcome_shown(roots_empty: bool, total: i64, db_error: Option<&SharedString>) -> bool {
+    roots_empty && total == 0 && db_error.is_none()
+}
+
 /// One read, before the first frame. LIMIT keeps the view small and the start flat.
 /// It uses `db::open`, so the startup loader thread is the only opener that
-/// migrates the schema before the worker threads start.
-fn load() -> (Vec<Row>, i64, Vec<SharedString>) {
-    let conn = match db::open(&db_path()) {
-        Ok(c) => c,
-        Err(_) => return (Vec::new(), 0, Vec::new()),
-    };
+/// migrates the schema before the worker threads start. Any error goes back as
+/// one plain line, so the window can show it instead of a fake empty state.
+fn load() -> Result<(Vec<Row>, i64, Vec<SharedString>), String> {
+    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
     let total: i64 = conn
         .query_row("SELECT COUNT(*) FROM files WHERE missing = 0", [], |r| {
             r.get(0)
         })
-        .unwrap_or(0);
+        .map_err(|error| one_line_error(&error.to_string()))?;
     let roots: Vec<SharedString> = filex_core::index::roots(&conn)
-        .unwrap_or_default()
+        .map_err(|error| index_error(&error))?
         .into_iter()
         .map(|root| SharedString::from(root.to_string_lossy().to_string()))
         .collect();
-    let mut stmt = match conn.prepare(
-        "SELECT f.path, COALESCE(p.name, ''), f.last_seen
-           FROM files f LEFT JOIN projects p ON p.id = f.project_id
-          WHERE f.missing = 0
-          ORDER BY f.last_seen DESC
-          LIMIT 500",
-    ) {
-        Ok(s) => s,
-        Err(_) => return (Vec::new(), total, roots),
-    };
-    let rows = stmt
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.path, COALESCE(p.name, ''), f.last_seen
+               FROM files f LEFT JOIN projects p ON p.id = f.project_id
+              WHERE f.missing = 0
+              ORDER BY f.last_seen DESC
+              LIMIT 500",
+        )
+        .map_err(|error| one_line_error(&error.to_string()))?;
+    let mut rows = Vec::new();
+    let mapped = stmt
         .query_map([], |r| {
             let path: String = r.get(0)?;
             let project: String = r.get(1)?;
             let seen: i64 = r.get(2)?;
             Ok((path, project, seen))
         })
-        .map(|it| {
-            it.flatten()
-                .map(|(path, project, seen)| Row {
-                    accent: accent_for(&project),
-                    path: SharedString::from(path),
-                    project: SharedString::from(project),
-                    when: SharedString::from(when(seen)),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (rows, total, roots)
+        .map_err(|error| one_line_error(&error.to_string()))?;
+    for item in mapped {
+        let (path, project, seen) = item.map_err(|error| one_line_error(&error.to_string()))?;
+        rows.push(Row {
+            accent: accent_for(&project),
+            path: SharedString::from(path),
+            project: SharedString::from(project),
+            when: SharedString::from(when(seen)),
+        });
+    }
+    Ok((rows, total, roots))
 }
 
 fn hit_row(hit: timeline::Hit) -> FileRowUI {
@@ -573,10 +592,10 @@ fn wake_card_ui(card: wake::Card) -> WakeCardUI {
 }
 
 /// One read for the Today screen: three bands and the Wake strip.
-fn load_today_snapshot() -> Option<TodayUI> {
-    let conn = db::open(&db_path()).ok()?;
-    let snap = today::snapshot(&conn, db::now()).ok()?;
-    Some(TodayUI {
+fn load_today_snapshot() -> Result<TodayUI, String> {
+    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
+    let snap = today::snapshot(&conn, db::now()).map_err(|error| index_error(&error))?;
+    Ok(TodayUI {
         continue_cards: snap.continue_cards.into_iter().map(card_ui).collect(),
         alive: snap.alive.into_iter().map(card_ui).collect(),
         changed: snap
@@ -607,12 +626,12 @@ fn load_today_snapshot() -> Option<TodayUI> {
 }
 
 /// One read for the Rescue screen: the Wake review and the rescue report.
-fn load_rescue_snapshot() -> Option<RescueUI> {
-    let conn = db::open(&db_path()).ok()?;
+fn load_rescue_snapshot() -> Result<RescueUI, String> {
+    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
     let ts = db::now();
-    let review = wake::review(&conn, ts).ok()?;
-    let report = rescue::report(&conn, ts).ok()?;
-    Some(RescueUI {
+    let review = wake::review(&conn, ts).map_err(|error| index_error(&error))?;
+    let report = rescue::report(&conn, ts).map_err(|error| index_error(&error))?;
+    Ok(RescueUI {
         cards: review.cards.into_iter().map(wake_card_ui).collect(),
         history: review
             .history
@@ -680,23 +699,86 @@ fn empty_line(text: &'static str) -> gpui::Div {
 }
 
 impl Filex {
+    /// The only writer of `db_error`. One line on stdout too, so a probe can see it.
+    fn set_db_error(&mut self, error: Option<String>) {
+        if let Some(message) = &error {
+            println!("db_error={message}");
+        }
+        self.db_error = error.map(SharedString::from);
+    }
+
     fn with_conn<T>(&mut self, f: impl FnOnce(&mut Connection) -> T) -> Option<T> {
         if self.conn.is_none() {
-            self.conn = db::open(&db_path()).ok();
+            match db::open(&db_path()) {
+                Ok(conn) => {
+                    self.conn = Some(conn);
+                    self.set_db_error(None);
+                }
+                Err(error) => {
+                    let message = index_error(&error);
+                    self.set_db_error(Some(message));
+                    return None;
+                }
+            }
         }
         self.conn.as_mut().map(f)
+    }
+
+    /// Puts the rows from `load()` into the view. A failure clears the rows and
+    /// shows its reason; it never leaves a fake empty Welcome screen behind.
+    fn apply_load(&mut self, loaded: Result<(Vec<Row>, i64, Vec<SharedString>), String>) {
+        match loaded {
+            Ok((rows, total, roots)) => {
+                self.rows = rows;
+                self.total = total;
+                self.roots = roots;
+                self.rows_ok = true;
+                self.set_db_error(None);
+            }
+            Err(error) => {
+                self.rows.clear();
+                self.total = 0;
+                self.roots.clear();
+                self.rows_ok = false;
+                self.set_db_error(Some(error));
+            }
+        }
     }
 
     fn refresh_watcher(&mut self) {
         self.watcher_off = !watch::is_running(&filex_core::data_dir());
     }
 
+    /// A success clears the banner only when the row list was also read cleanly;
+    /// a failed row read stays visible.
     fn refresh_today(&mut self) {
-        self.today = load_today_snapshot();
+        match load_today_snapshot() {
+            Ok(today) => {
+                self.today = Some(today);
+                if self.rows_ok {
+                    self.set_db_error(None);
+                }
+            }
+            Err(error) => {
+                self.today = None;
+                self.set_db_error(Some(error));
+            }
+        }
     }
 
     fn load_rescue(&mut self) {
-        self.rescue = load_rescue_snapshot();
+        match load_rescue_snapshot() {
+            Ok(rescue) => {
+                self.rescue = Some(rescue);
+                if self.rows_ok {
+                    self.set_db_error(None);
+                }
+            }
+            Err(error) => {
+                self.rescue = None;
+                self.set_db_error(Some(error));
+            }
+        }
     }
 
     /// Keep, Snooze or Let go on one Wake card. Reloads Today and Rescue.
@@ -751,10 +833,7 @@ impl Filex {
         self.screen = screen;
         match screen {
             Screen::Today => {
-                let (rows, total, roots) = load();
-                self.rows = rows;
-                self.total = total;
-                self.roots = roots;
+                self.apply_load(load());
                 self.refresh_today();
             }
             Screen::Timeline => {
@@ -1240,10 +1319,7 @@ impl Filex {
                 if self.screen == Screen::Inbox {
                     self.load_inbox_notes();
                 }
-                let (rows, total, roots) = load();
-                self.rows = rows;
-                self.total = total;
-                self.roots = roots;
+                self.apply_load(load());
                 self.projects_loaded = false;
                 self.refresh_today();
             }
@@ -1379,10 +1455,7 @@ impl Filex {
             println!("undo_ms={} undo={message}", started.elapsed().as_millis());
         }
         self.status = message.map(SharedString::from);
-        let (rows, total, roots) = load();
-        self.rows = rows;
-        self.total = total;
-        self.roots = roots;
+        self.apply_load(load());
         self.timeline_loaded = false;
         self.timeline_rows.clear();
         self.timeline_next = None;
@@ -1581,6 +1654,13 @@ impl Filex {
             return;
         }
         let path = std::path::PathBuf::from(&text);
+        if !path.is_dir() {
+            if let Some(p) = self.palette.as_mut() {
+                p.error = Some(SharedString::from(format!("Folder not found: {text}")));
+            }
+            cx.notify();
+            return;
+        }
         let started = Instant::now();
         let result = self.with_conn(|conn| index::remember_root(conn, &path));
         match result {
@@ -1593,20 +1673,20 @@ impl Filex {
                 // Index the folder in the background so the first search finds
                 // files without a second command.
                 let scan_path = path.clone();
-                std::thread::spawn(move || {
-                    if let Ok(mut conn) = db::open(&db_path()) {
+                std::thread::spawn(move || match db::open(&db_path()) {
+                    Ok(mut conn) => {
                         let data = filex_core::data_dir();
-                        let _ = index::scan(&mut conn, &scan_path, &data, 4);
+                        if let Err(error) = index::scan(&mut conn, &scan_path, &data, 4) {
+                            println!("scan_error={}", index_error(&error));
+                        }
                     }
+                    Err(error) => println!("scan_error={}", index_error(&error)),
                 });
                 self.status = Some(SharedString::from(format!(
                     "Watching {text} — scanning in the background"
                 )));
                 self.palette = None;
-                let (rows, total, roots) = load();
-                self.rows = rows;
-                self.total = total;
-                self.roots = roots;
+                self.apply_load(load());
                 self.projects_loaded = false;
                 self.refresh_today();
             }
@@ -2337,7 +2417,7 @@ impl Filex {
     }
 
     fn render_today(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.roots.is_empty() && self.total == 0 {
+        if welcome_shown(self.roots.is_empty(), self.total, self.db_error.as_ref()) {
             let mut block = div()
                 .p_6()
                 .flex()
@@ -2397,11 +2477,16 @@ impl Filex {
             return block.into_any_element();
         }
         let Some(today) = &self.today else {
+            let text = if self.db_error.is_some() {
+                "Today is not available until the index opens."
+            } else {
+                "Loading Today..."
+            };
             return div()
                 .p_6()
                 .text_sm()
                 .text_color(rgb(MUTED))
-                .child("Loading Today...")
+                .child(text)
                 .into_any_element();
         };
         let mut col = div()
@@ -3694,6 +3779,7 @@ impl Render for Filex {
         let screen = self.screen;
         let status = self.status.clone();
         let paused = self.paused.clone();
+        let db_error = self.db_error.clone();
 
         let undo_button = div()
             .id("undo")
@@ -3854,6 +3940,21 @@ impl Render for Filex {
                     .text_xs()
                     .text_color(rgb(0xb8b4c8))
                     .child(status),
+            );
+        }
+        if let Some(error) = db_error {
+            root = root.child(
+                div()
+                    .px_5()
+                    .py_2()
+                    .bg(rgb(0x2a1a1f))
+                    .border_b_1()
+                    .border_color(rgb(0x4d2b36))
+                    .text_xs()
+                    .text_color(rgb(0xff9fc4))
+                    .child(format!(
+                        "The index is not available: {error}. Filex tries again when you act."
+                    )),
             );
         }
         if show_watcher_banner {
@@ -4032,7 +4133,7 @@ fn open_window(
     cx: &mut App,
     started: Instant,
     warm: Option<Instant>,
-    first: Option<(Vec<Row>, i64, Vec<SharedString>)>,
+    first: Option<Result<(Vec<Row>, i64, Vec<SharedString>), String>>,
     initial: Screen,
     inbox_overlay: bool,
 ) {
@@ -4069,9 +4170,13 @@ fn open_window(
         mark("gpu_attach", t);
     }
     let t = Instant::now();
-    let (rows, total, roots) = match first {
-        Some(data) => data,
-        None => load(),
+    let (rows, total, roots, load_error) = match first {
+        Some(Ok((rows, total, roots))) => (rows, total, roots, None),
+        Some(Err(error)) => (Vec::new(), 0, Vec::new(), Some(error)),
+        None => match load() {
+            Ok((rows, total, roots)) => (rows, total, roots, None),
+            Err(error) => (Vec::new(), 0, Vec::new(), Some(error)),
+        },
     };
     mark("rows_load", t);
     let data_dir = filex_core::data_dir();
@@ -4083,11 +4188,20 @@ fn open_window(
     // Today is the first screen: its three bands are read once, before the frame.
     // The Inbox and Resume screens do not show Today, so they skip this read.
     let t = Instant::now();
-    let today_first = if initial == Screen::Today && !inbox_overlay {
-        load_today_snapshot()
+    let (today_first, today_error) = if initial == Screen::Today && !inbox_overlay {
+        match load_today_snapshot() {
+            Ok(today) => (Some(today), None),
+            Err(error) => (None, Some(error)),
+        }
     } else {
-        None
+        (None, None)
     };
+    let rows_ok = load_error.is_none();
+    let startup_error = load_error.or(today_error);
+    if let Some(message) = &startup_error {
+        println!("db_error={message}");
+    }
+    let db_error = startup_error.map(SharedString::from);
     mark("today_load", t);
     let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
     let t = Instant::now();
@@ -4150,6 +4264,8 @@ fn open_window(
                 inbox_notes: Vec::new(),
                 inbox_loaded: false,
                 watcher_off: false,
+                db_error,
+                rows_ok,
                 today: today_first,
                 rescue: None,
                 crash_note: filex_core::crash::read(&data_dir).map(SharedString::from),
@@ -4286,9 +4402,9 @@ fn main() {
     app.with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             mark("run_callback", started);
-            let (rows, total, roots) = loader
+            let loaded = loader
                 .join()
-                .unwrap_or_else(|_| (Vec::new(), 0, Vec::new()));
+                .unwrap_or_else(|_| Err("the startup loader stopped".to_string()));
             mark("load_join", started);
             let t = Instant::now();
             start_watcher();
@@ -4330,9 +4446,29 @@ fn main() {
                 cx,
                 started,
                 None,
-                Some((rows, total, roots)),
+                Some(loaded),
                 Screen::Today,
                 false,
             );
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{index_error, welcome_shown};
+
+    #[test]
+    fn an_index_error_is_one_plain_line_and_hides_the_welcome_screen() {
+        let error = anyhow::Error::msg("database is locked").context("open C:\\Filex\\filex.db");
+        let line = index_error(&error);
+        assert!(line.contains("database is locked"), "line was: {line}");
+        assert!(!line.contains('\n'));
+        assert!(!line.to_lowercase().contains("panicked"));
+
+        let banner = gpui::SharedString::from(line);
+        assert!(!welcome_shown(true, 0, Some(&banner)));
+        assert!(welcome_shown(true, 0, None));
+        assert!(!welcome_shown(false, 0, None));
+        assert!(!welcome_shown(true, 3, None));
+    }
 }

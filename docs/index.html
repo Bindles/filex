@@ -33,9 +33,9 @@
     </p>
 
     <div class="numbers" role="list" aria-label="Measured on one Windows 11 PC">
-      <div role="listitem"><b>3.8 s</b><span>100,000 files, cold scan in the latest gate</span></div>
-      <div role="listitem"><b>0.6 to 2 ms</b><span>change on disk to ledger line</span></div>
-      <div role="listitem"><b>10.22 MB</b><span>app on disk</span></div>
+      <div role="listitem"><b>4.2 to 5.9 s</b><span>100,000 files, cold scan across three release gate runs</span></div>
+      <div role="listitem"><b>1.2 to 4 ms</b><span>change on disk to ledger line, three release gate runs</span></div>
+      <div role="listitem"><b>10.23 MB</b><span>app on disk</span></div>
       <div role="listitem"><b>0</b><span>accounts, servers, calls</span></div>
     </div>
 
@@ -68,26 +68,27 @@
         <ul>
           <li>Index, file identity, projects, sessions</li>
           <li>The change journal reader: 28.5M records a second</li>
-          <li>The live watcher: a change becomes a row and a ledger line in 0.6 to 2 ms</li>
+          <li>The live watcher: a change becomes a row and a ledger line in 1.2 to 4 ms across three release gate runs</li>
           <li>Watched roots and exclusion patterns: scan and watch honor both; add them with the CLI</li>
           <li>A fallback watcher for folders with no readable journal (network share, non-NTFS disk); the app starts it for those roots</li>
           <li>A rescan queue: a gap or fallback overflow queues folders; <code>filexd rescan</code> walks only them</li>
           <li>Rank, sessions, ledger and the Wake queue</li>
           <li>Six screens: Today, Timeline, Projects, Search, Rescue, Inbox</li>
-          <li>Ctrl+K search and palette: grouped results, marked snippets, keyset pages of 50; p50 4.7 ms, p95 8.0 ms in the latest gate on 100,000 files (4.6 / 8.1 ms standalone with ranked scores)</li>
+          <li>Ctrl+K search and palette: grouped results, marked snippets, keyset pages of 50; p50 4.67 to 9.58 ms, p95 8.12 to 30.01 ms across three release gate runs on 100,000 files (4.7 / 8.0 ms in the quiet startup-profile gate; 4.6 / 8.1 ms standalone with ranked scores)</li>
           <li>Pause and Resume: tray icon, Ctrl+Shift+P / Ctrl+Shift+R, a resume point with project, files and a note</li>
           <li>Undo for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear <code>no copy</code> mark</li>
           <li>Inbox: Ctrl+Shift+Space writes one line to a monthly note and the index at once</li>
-          <li>Timeline: virtualised days, sessions and events; keyset pages of 400; page cost 0.14 to 0.81 ms p95 across the final gate runs</li>
+          <li>Timeline: virtualised days, sessions and events; keyset pages of 400; page cost 0.19 to 0.22 ms p95 across three release gate runs (0.14 to 0.81 ms p95 across earlier runs)</li>
           <li>Foreground window watcher: opens, session length (estimated marked), writer attribution with confidence</li>
           <li>Apps: programs seen, last run and run count; an app unused for 30 days becomes a Wake card</li>
           <li>Live collections (never a copy) and duplicate groups by content hash (never merged)</li>
           <li>"Why this is here" line on every search result; project view shows the majority writer</li>
           <li>First-run Welcome panel, local crash note with a Copy button, opt-in update check with SHA-256 and Authenticode (no network), one-file export and import</li>
+          <li>Error paths: a locked, read-only, simulated-full or corrupt index, a missing watched folder or journal volume, and a failed undo copy give one clear message; the app shows a banner when the index cannot open</li>
           <li>Keys sheet on <code>?</code> and an About speed panel</li>
           <li>Catch-up with four named paths and a nightly disk-versus-index report that fixes nothing</li>
           <li>The command line, 37 commands</li>
-          <li>The speed guard: 100,000 files, 12 checks; a 1,000,000 file corpus scanned cold in about 1.25 min (74 to 75 s) and warm in 15 to 17 s</li>
+          <li>The speed guard: 100,000 files, 12 checks (12 of 12 pass in three release gate runs on 16 Dec); a 1,000,000 file corpus scanned cold in about 1.25 min (74 to 75 s) and warm in 15 to 17 s</li>
           <li>One window, six screens, resizable sidebar; 0.3 s cold start on the 100,000-file bench index (292 to 300 ms; 295 to 301 ms on an empty DB; 199 to 272 ms quiet in W4)</li>
           <li>Tray icon (Open, Pause, Resume, Quit), global hotkeys and one instance; closing the window releases the GPU session and stays near 35 MB</li>
         </ul>
@@ -105,7 +106,7 @@
     </div>
 
     <p class="note">Filex is built through W24 of the roadmap, with named gaps. The engine is real and measured. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">The full plan is in ROADMAP.md.</a></p>
-    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap still walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen from the tray takes 138 to 152 ms on an empty DB and 163 to 164 ms on the 100,000-file bench index (118 to 155 ms in W4), over its 100 ms target and 40 ms first-frame target, because GPUI rebuilds the D3D11 device (93 to 97 ms) and the window renderer (46 to 59 ms); the app's data part is 12 to 14 ms, and keeping the device would hold 56 MB in the tray; scroll frames with a person scrolling have not been measured yet.</p>
+    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap still walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen from the tray takes 138 to 152 ms on an empty DB and 163 to 164 ms on the 100,000-file bench index (118 to 155 ms in W4), over its 100 ms target and 40 ms first-frame target, because GPUI rebuilds the D3D11 device (93 to 97 ms) and the window renderer (46 to 59 ms); the app's data part is 12 to 14 ms, and keeping the device would hold 56 MB in the tray; scroll frames with a person scrolling have not been measured yet. Error paths tested: locked, read-only, simulated-full (SQLite page cap) and corrupt index, missing watched folder, unavailable root in the nightly check, failed undo copy and missing journal volume; a real full disk and a real network share were not run.</p>
   </div>
 </main>
 

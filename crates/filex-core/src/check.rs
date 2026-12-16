@@ -16,6 +16,9 @@ pub struct CheckReport {
     pub changed: usize,
     pub on_disk_missing: Vec<String>,
     pub in_index_gone: Vec<String>,
+    /// Watched folders that are not there right now (offline share, removed
+    /// drive). They are named and left out of the report, not read as empty.
+    pub unavailable: Vec<String>,
 }
 
 /// Lowers this thread to the lowest priority while the walk runs, then puts
@@ -98,52 +101,58 @@ pub fn diff(conn: &Connection, roots: &[PathBuf]) -> Result<CheckReport> {
 
     for root in roots {
         let root_plain = index::plain(root);
-        if root_plain.exists() {
-            for entry in walkdir::WalkDir::new(&root_plain)
-                .max_depth(12)
-                .into_iter()
-                .filter_entry(|e| {
-                    if e.depth() > 0
-                        && index::excluded(&e.path().to_string_lossy(), &patterns)
-                    {
-                        return false;
+        if !root_plain.is_dir() {
+            // An offline share or a removed drive is not a folder full of
+            // deletions. Name the folder and leave its rows alone.
+            report
+                .unavailable
+                .push(root_plain.to_string_lossy().to_string());
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&root_plain)
+            .max_depth(12)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() > 0
+                    && index::excluded(&e.path().to_string_lossy(), &patterns)
+                {
+                    return false;
+                }
+                e.depth() == 0
+                    || !(e.file_type().is_dir()
+                        && e.file_name()
+                            .to_str()
+                            .map(|n| n.starts_with('.') || index::skip_dir(n))
+                            .unwrap_or(false))
+            })
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path_str = index::plain(entry.path()).to_string_lossy().to_string();
+            if index::excluded(&path_str, &patterns) {
+                continue;
+            }
+            report.scanned += 1;
+            let Ok(meta) = entry.metadata() else { continue };
+            let size = meta.len() as i64;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match live_lower.get(&path_str.to_lowercase()) {
+                None => report.on_disk_missing.push(path_str),
+                Some((known_size, known_mtime)) => {
+                    if *known_size != size || *known_mtime != mtime {
+                        report.changed += 1;
                     }
-                    e.depth() == 0
-                        || !(e.file_type().is_dir()
-                            && e.file_name()
-                                .to_str()
-                                .map(|n| n.starts_with('.') || index::skip_dir(n))
-                                .unwrap_or(false))
-                })
-                .filter_map(|e| e.ok())
-            {
-                if !entry.file_type().is_file() {
-                    continue;
                 }
-                let path_str = index::plain(entry.path()).to_string_lossy().to_string();
-                if index::excluded(&path_str, &patterns) {
-                    continue;
-                }
-                report.scanned += 1;
-                let Ok(meta) = entry.metadata() else { continue };
-                let size = meta.len() as i64;
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                match live_lower.get(&path_str.to_lowercase()) {
-                    None => report.on_disk_missing.push(path_str),
-                    Some((known_size, known_mtime)) => {
-                        if *known_size != size || *known_mtime != mtime {
-                            report.changed += 1;
-                        }
-                    }
-                }
-                if report.scanned % 512 == 0 {
-                    std::thread::yield_now();
-                }
+            }
+            if report.scanned % 512 == 0 {
+                std::thread::yield_now();
             }
         }
 
@@ -178,10 +187,11 @@ pub fn nightly(conn: &Connection, ts: i64) -> Result<CheckReport> {
         diff(conn, &roots)?
     };
     let text = format!(
-        "disk vs index: {} on disk not indexed, {} indexed gone, {} changed",
+        "disk vs index: {} on disk not indexed, {} indexed gone, {} changed, {} folder(s) not available",
         report.on_disk_missing.len(),
         report.in_index_gone.len(),
-        report.changed
+        report.changed,
+        report.unavailable.len()
     );
     let summary = serde_json::json!({
         "ts": ts,
@@ -190,6 +200,7 @@ pub fn nightly(conn: &Connection, ts: i64) -> Result<CheckReport> {
         "on_disk_missing": report.on_disk_missing.len(),
         "in_index_gone": report.in_index_gone.len(),
         "changed": report.changed,
+        "unavailable": report.unavailable.len(),
     });
     db::set_meta(conn, "nightly.last_check", &summary.to_string())?;
     conn.execute(
