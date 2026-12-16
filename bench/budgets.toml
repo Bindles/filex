@@ -10,10 +10,10 @@
 #   R3  any number that looks too good is measured twice, by two methods
 
 [meta]
-updated = "2026-12-15"
+updated = "2026-12-16"
 machine = "this PC, Windows, rustc 1.100.1"
 profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
-state = "cold start, binary, memory (window and tray), journal read, scan, search and watch measured; warm open measured at 118-155 ms across probes and misses its target; the rest are targets until their week lands"
+state = "W1-W13 built (W13 snapshot budget and restore preview built early with W11-W12). Measured: cold start, binary, memory (window and tray), journal read, scan, search, watch and timeline pages. Warm open measured at 118-155 ms across probes and misses its target. Window memory, cold start and scroll fps were not re-measured after W4. MFT fast path needs Administrator rights. 1,000,000 files scanned cold in 553.4 s."
 
 [start]
 # measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
@@ -30,7 +30,11 @@ warm_open_to_first_frame_ms = 40
 # 100,000 files, FTS5, 500 queries. Measured 2026-12-14: p50 8.8 ms, p95 13.6 ms.
 # 2026-12-15: p50 raised from 15 to 20 ms; see PERF.md budget changes. Same code,
 # busy machine: 12.6 to 15.1 ms.
-# The engine query is measured now; keyset paging and the UI arrive in W6.
+# W6/W12 2026-12-16: keyset pages of 50 ordered by (score, last_seen, id). The final
+# query drives files_ranked(missing, score DESC, last_seen DESC, id DESC) and checks
+# FTS5 membership per row; files.score is kept by rank::rescore.
+# Final gate (PC under load): p50 9.5 ms, p95 16.7 ms. Standalone after a real rescore:
+# p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
 p50_ms = 20
 p95_ms = 50
 # The average number of results for a 50-hit request. A search that finds
@@ -38,15 +42,21 @@ p95_ms = 50
 hits_per_query = 40
 
 [timeline]
-# one page of rows, 100,000 events. Not built yet (W7).
+# one page of rows, 100,000 events. Measured 2026-12-16 (W7, gate): 100 pages of 200 rows,
+# p50 0.14 to 0.25 ms, p95 0.18 to 0.27 ms, 0 duplicates across quiet and loaded runs.
 page_ms = 8
+# Scroll frames with a person scrolling: not measured yet; the app has the frame counter wired.
 scroll_fps = 60
 
 [scan]
 # A full walk of 100,000 files with an empty index. Measured 2026-12-14: 12.5 to 14.8 s.
 # W2 gate runs under build load took 26.6 to 31.3 s; the budget has room for both.
+# W12 gate 2026-12-16: 17.8 s cold, 3.48 s warm on a quiet PC; 57.4 s cold, 13.4 s warm
+# in the final gate while other work loaded the PC (100,000 files).
+# W12 1,000,000 files / 20,000 projects: 553.4 s cold (9.2 min), 142.2 s warm.
 # "Cold" means an empty index; the page cache is warm because the corpus was just made.
-# This is the plain walk. The MFT fast path is W12 and must beat this number.
+# This is the plain walk. The MFT fast path (`scan --mft`, W12) needs Administrator
+# rights on the volume and is not proven on the standard account of this PC.
 files = 100000
 seconds = 180
 

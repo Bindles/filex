@@ -26,7 +26,7 @@
     <p class="eyebrow">How it works</p>
     <h1>The disk already remembers. Filex listens.</h1>
     <p class="lede">Six parts, one promise: nothing goes missing without a line in the ledger and a question on screen.</p>
-    <p class="note">This page describes the design. The <a href="index.html">home page</a> lists what ships today.</p>
+    <p class="note">This page describes the design as built through W12. The <a href="index.html">home page</a> lists what ships today, and <code>ROADMAP.md</code> and <code>PERF.md</code> hold the measured truth.</p>
 
     <h2>1. It reads the change journal</h2>
     <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
@@ -35,15 +35,16 @@
     <p class="note">Measured: 375,814 records in 13 ms, 28.5M records a second. The journal is why Filex does not walk your disk to find out what changed.</p>
     <p><strong>You choose the folders.</strong> Filex keeps a list of watched roots and a list of exclusion patterns. A scan and the watcher leave out any name that matches a pattern. A root is the boundary: a change inside a root is kept, and so is a known file that moves out.</p>
     <p><strong>NTFS is not everywhere.</strong> A network share, a non-NTFS disk, or a volume with no readable journal has no journal Filex can use. For those folders Filex uses a fallback watcher: Windows directory change notices, read with <code>ReadDirectoryChangesW</code>. It makes the same records and the same ledger lines, marks them with source <code>fallback</code>, and never moves the journal cursor. If the change buffer overflows, Filex writes a <code>gap</code> line and walks the folder again.</p>
-    <p class="note">Limits: the app lists watched roots but has no picker yet (add them with <code>filexd roots add</code>). The app&rsquo;s journal watcher follows the system drive only; a root on another NTFS volume needs <code>filexd watch --volume D</code>. A journal gap still walks every watched root. The fallback has run on a local folder, not a real network share.</p>
+    <p class="note">Limits: add a watched folder from the app with Ctrl+K and <em>Add watched folder</em>, or with <code>filexd roots add</code>. The app&rsquo;s journal watcher follows the system drive only; a root on another NTFS volume needs <code>filexd watch --volume D</code>. A journal gap still walks every watched root. The fallback has run on a local folder, not a real network share. The MFT fast path (<code>filexd scan --mft</code>) needs Administrator rights.</p>
 
     <h2>2. It keeps a ledger</h2>
-    <p>Every delete, move, rename and overwrite writes a line: what happened, when, to which file, at which path, from which tool. The Undo button reads the last line, not your memory.</p>
-    <p>The journal can wrap. If it does, Filex says so, walks the folders it remembers, and writes one <code>gap</code> line. A gap is never silent, and it never blocks the next change.</p>
+    <p>Every delete, move, rename and overwrite writes a line: what happened, when, to which file, at which path, from which tool. The Undo button reads the last line, not your memory. One Undo control and Ctrl+Z cover every line: a delete comes back from the Recycle Bin first, then from a saved copy, else the ledger gets a clear <code>no copy</code> mark. A move or rename is matched by the file number, so a later change of name does not break it.</p>
+    <p>The journal can wrap. If it does, Filex says so, walks the folders it remembers, and writes one line naming the path it took. Four catch-up paths name themselves: forward, journal wrapped, journal recreated, and a long absence. A gap is never silent, and it never blocks the next change.</p>
+    <p>Every night one background thread walks the disk against the index and writes a report of what differs. It never fixes anything by itself. A forced-kill test kills the process ten times during a scan, a write and a checkpoint: ten clean restarts, zero corrupt reads.</p>
 
     <h2>3. It keeps the old bytes, once</h2>
     <p>A journal record arrives after the new bytes are on disk. The old ones are already gone. So Filex takes a checkpoint: on a file&rsquo;s first write of the day, it copies the current bytes.</p>
-    <p>Copies are stored once per content hash, so ten copies of one file cost one. The design budget is 2% of the volume, capped at 20 GB. v0.1 keeps the cap. Oldest copies go first. When there is no copy, the ledger line says so.</p>
+    <p>Copies are stored once per content hash, so ten copies of one file cost one. The design budget is 2% of the volume, capped at 20 GB. v0.1 keeps the cap. Oldest copies go first, and a nightly prune keeps the last seven days. When the budget is full or there is no copy, the ledger line says <code>no copy</code>.</p>
 
     <h2>4. It ranks what is alive</h2>
     <p>One number from 0 to 1 decides order. Recency has a 14-day half-life. Ten opens in 30 days counts as regular use, and more do not count. A project with an open session never falls below 0.6.</p>
@@ -59,7 +60,11 @@
       <li>Rows go from SQLite to the screen without a serialise step.</li>
       <li>The index is read before the window opens. A frame does no disk work.</li>
       <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
+      <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget.</li>
+      <li>The timeline pages with keyset cursors: 0.14 to 0.27 ms p95 for a 200-event page over 100,000 events.</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 9.5 ms, p95 16.7 ms in the gate; 4.6 / 7.9 ms standalone with ranked scores, on 100,000 files.</li>
     </ul>
+    <p class="note">One law is still a miss: warm reopen from the tray takes 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device.</p>
 
     <h2>Run it today</h2>
     <pre><code>cargo build --release
@@ -68,8 +73,12 @@
 ./target/release/filexd.exe exclude add "*.tmp"
 ./target/release/filexd.exe journal --tail 20
 ./target/release/filexd.exe watch
-./target/release/filexd.exe watch --fallback "\\server\share"
+./target/release/filexd.exe watch --fallback "\\server\\share"
+./target/release/filexd.exe today
+./target/release/filexd.exe rescue
+./target/release/filexd.exe check
 ./target/release/Filex.exe</code></pre>
+    <p>In the window: <strong>1–6</strong> switch screens (Today, Timeline, Projects, Search, Rescue, Inbox), <strong>Ctrl+K</strong> opens search and actions, <strong>Ctrl+Shift+Space</strong> writes one Inbox line, <strong>Ctrl+Shift+P</strong> pauses, <strong>Ctrl+Shift+R</strong> resumes, and <strong>Ctrl+Z</strong> undoes the last ledger line.</p>
 
     <h2>What it cannot do</h2>
     <ul>

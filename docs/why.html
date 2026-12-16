@@ -40,8 +40,8 @@
     <p>Every number has a budget in one file. A change that makes a number worse by more than 10% fails the gate. A budget can change only with a written reason.</p>
 
     <h2>Native, not a page</h2>
-    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 9.4 MB on disk, 60 MB open, 199 ms cold start.</p>
-    <p>There is no second process and no second engine. The W4 test measures how much of that memory goes back when the window closes.</p>
+    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 10.06 MB on disk, 58 to 60 MB open, 199 to 272 ms cold start on a quiet PC.</p>
+    <p>There is no second process and no second engine. Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget. Warm reopen from the tray is the one miss: 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device (94 to 102 ms alone).</p>
 
     <h2>How it compares</h2>
     <table>
@@ -54,7 +54,7 @@
         <tr><td>Tells you what went quiet</td><td>No</td><td>No</td><td>Yes, five a week</td></tr>
         <tr><td>Changes files on its own</td><td>Syncs them</td><td>When you click</td><td>Never</td></tr>
         <tr><td>Calls home</td><td>Always</td><td>No</td><td>Never</td></tr>
-        <tr><td>Cost when idle</td><td>A browser tab</td><td>Nothing</td><td>Target: under 1% of one core, W4</td></tr>
+        <tr><td>Cost when idle</td><td>A browser tab</td><td>Nothing</td><td>Budget: under 0.1% of one core idle</td></tr>
       </tbody>
     </table>
     <p class="note">The idle cost is a budget, not a claim. It is measured by the speed guard before it counts.</p>

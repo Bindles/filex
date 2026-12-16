@@ -1,5 +1,11 @@
 # Filex — the system that makes losing work impossible
 
+> State, 16 December 2026: the v0.1 core is built through W12. The engine, the
+> six screens, the shell and the speed guard are in the code. What is built,
+> what is measured and what is still a miss lives in `ROADMAP.md` and
+> `PERF.md`. This file is the design. Where this file and the code disagree,
+> `ROADMAP.md` and `bench/budgets.toml` win.
+
 Name: **Filex**.
 
 ## 0. The name
@@ -76,29 +82,35 @@ Everything else in the app is a way to choose which moment to Resume.
 
 ## 5. The six screens
 
-### Today
+All six screens are built (W6–W9) and reachable in two keys: digits 1–6, or
+Ctrl+K and the screen's action. A screen's data is read when the screen opens,
+never inside a frame.
+
+### Today (built, W9)
 - **Continue** — up to six cards. Each card is a project you are working on, ranked.
-- **Wake** — the next five cards from the Wake queue (§8). Two buttons on each: *Keep*, *Let go*.
-- **Apps** — the small apps you built and can still run. Each one has a **Run** button and the last time you ran it.
+- **Alive** — projects opened in the last three days.
+- **Changed today** — the files changed in the last day.
+- **Wake** — the next five cards from the Wake queue (§8). Three buttons on each: *Keep*, *Snooze*, *Let go*.
+- **Apps** — the small apps you built and can still run. Not built yet (W14).
 
-### Timeline
-Vertical time. Scroll down to go back. Blocks are **sessions**: bursts of work with less than 20 minutes between events.
-Four zooms: **Hour → Day → Week → Quarter**. A block shows what changed, which project, how long, and which tool wrote the files. One button on each block: **Resume**.
+### Timeline (built, W7)
+Vertical time. Scroll down to go back. Blocks are **sessions**: bursts of work with less than 20 minutes between events, marked *estimated* when they come from writes alone (W10). A block shows what changed, which project, how long, and which tool wrote the files. One button on each block: **Resume**.
+The list is virtualised with keyset pages (400 events a page) and draws days as headers and sessions as blocks. Four zooms (Hour → Day → Week → Quarter) wait for a later pass; the data page is the unit now.
 
-### Project
+### Project (built, W8)
 One card per project. A project is found by markers: `.git`, `Cargo.toml`, `package.json`, `pyproject.toml`, `*.sln`, `*.code-workspace`.
-The card shows the root, the last session, the files that changed most, and the open threads: loose notes, half-done branches, uncommitted work.
+The card shows the root, the last alive time, the file and session counts, and the project view shows the files, sessions, **Continue** with the last 3 files, and loose notes.
 
-### Search
-One bar. Type a name, a word from inside a file, or a plain question. Results are ranked by Rank, not by path.
-Filters appear as chips after the search: *this project*, *last month*, *written by an agent*, *type: note*. You do not set filters before you search.
+### Search (built, W6)
+One bar, opened with **Ctrl+K**. Type a name, a word from inside a file, or a plain question. Results are grouped: files, projects, notes, actions. Files are ordered by Rank, then recency; each row shows the project dot, path, last seen and a snippet with the match marked. Pages are keyset pages of 50 (eight pages) with no OFFSET.
+FTS5 finds the best text matches first, then Rank orders that candidate set. Filters as chips (*this project*, *last month*, *written by an agent*, *type: note*) are not built yet.
 
-### Rescue
-The Wake queue in full, plus every past decision. This is where the rules live. Today only shows the next five cards; this screen owns the queue.
+### Rescue (built, W9)
+The Wake queue in full, plus every past decision, missing files and *no copy* marks. This is where the rules live. Today only shows the next five cards; this screen owns the queue. Five answers a week; a third snooze lets go by itself; an unanswered card defaults to Let go.
 
-### Inbox
+### Inbox (built, W8)
 Every idea needs a door with no step. Press **Ctrl+Shift+Space** in any app. A line opens. Type one line. Press Enter. Done.
-The line is saved as a note with a time and the project you were in. It enters the index at once. It appears on Today and in the project card. Nothing needs a title, a folder or a save dialog.
+The line is saved as a note with a time and the project you were in, and in the monthly note file. It enters the index at once. It appears on Today and in the project card. Nothing needs a title, a folder or a save dialog.
 
 ---
 
@@ -170,14 +182,16 @@ Every screen and every formula above depends on facts. This is where each fact c
 
 Three things must be built with care:
 
-**Read events.** A filesystem journal records writes, not reads. Filex gets opens from a small watcher that reads the active window title and the process name, and matches them against the index. That is also where session length comes from. If the watcher is blocked, Filex works from writes and modified times and says so on screen.
+**Read events.** A filesystem journal records writes, not reads. Filex gets opens from a small watcher that reads the active window title and the process name, and matches them against the index. That is also where session length comes from. If the watcher is blocked, Filex works from writes and modified times and says so on screen. *Built (W10):* `foreground::run`, a 15 s tick, at most one open per process and file per 5 minutes; a session with no real open gets confidence 0.5 and is marked *estimated*. Writer labels come from the process name at write time (`events.writer`).
 
-**Copies of old bytes.** A change record arrives after the new bytes are on disk, so the old ones are already gone. Filex takes a **checkpoint** instead: when a file is opened, or gets its first write of the day, Filex copies the current bytes. That copy is the undo point for the next change. Copies are stored once per content hash, so ten copies of the same file cost one. At most one checkpoint per file per hour. For a real delete, Filex first tries the Recycle Bin. When neither works, the ledger line stays and says "no copy".
+**Copies of old bytes.** A change record arrives after the new bytes are on disk, so the old ones are already gone. Filex takes a **checkpoint** instead: when a file gets its first write of the day, Filex copies the current bytes. That copy is the undo point for the next change. Copies are stored once per content hash, so ten copies of the same file cost one. For a real delete, Filex first tries the Recycle Bin. When neither works, the ledger line stays and says "no copy". *Built (W5, W11, W12):* `checkpoint_with_budget` enforces the disk budget, prunes old copies first, and writes a `no_copy` snapshot row and ledger line when a copy cannot be kept; `prune_at` keeps the last 7 days; the nightly prune job runs on the clock.
 
 **Catching up after downtime.** The USN journal is a ring: it wraps and drops old records. Filex stores the last record it read. On start it compares:
 - Same journal, record still present → read forward, nothing is missed.
 - Journal was reset or wrapped → walk modified times, then hash the changed files.
 - The app was closed for days → the same walk on start, plus one full disk-to-index check at night.
+
+*Built (W11):* the four paths name themselves in the ledger (forward, journal wrapped, journal recreated, long absence of 3 days or more); the nightly check walks the disk against the index and reports differences without fixing them.
 
 That is how a week away does not create a hidden hole.
 
@@ -187,30 +201,42 @@ That is how a week away does not create a hidden hole.
 
 Local SQLite. No cloud. No account.
 
+The schema as built (`crates/filex-core/src/db.rs`):
+
 ```sql
-projects(id, name, root, marker, color, confidence, pinned, app_id)
-files(id, fid, volume, path, size, mtime, ext, hash, project_id, pinned)
+projects(id, name, root, marker, color, confidence, pinned, created_at)
+files(id, fid, volume, path, size, mtime, ext, hash, project_id, pinned,
+      first_seen, last_seen, missing, score)
       -- fid = NTFS file reference number. It survives a move or a rename, so the
-      -- ledger, Wake and Rank stay attached to the same file.
-events(id, ts, kind, source, file_id, from_path, session_id, writer)
-      -- kind: open, write, move, delete, rename
-      -- source: usn, watcher, recent, user, bin
+      -- ledger, Wake and Rank stay attached to the same file. score is the copy
+      -- of the rank score that search orders by; rank::rescore updates it.
+events(id, ts, kind, source, file_id, project_id, path, from_path, session_id, writer)
+      -- kind: open, write, move, delete, rename, create, gap, check, no_copy
+      -- source: journal, fallback, scan, foreground, user, nightly
 sessions(id, start, end, project_id, label, note, confidence)
-resume_points(id, ts, session_id, project_id, open_files, last_note, last_commands)
-snapshots(id, file_id, ts, blob_hash, reason)
-blobs(hash, bytes, refcount)          -- one copy per content, shared by many files
-wake(id, file_id, due_at, state, snoozes, decided_at)
-rank(id, target_kind, target_id, score, updated_at)
+resume_points(id, ts, session_id, project_id, payload)   -- JSON: open files, last note
+blobs(hash PRIMARY KEY, bytes, path, created_at)          -- one copy per content
+snapshots(id, file_id, path, ts, blob_hash, reason)       -- blob_hash NULL = no copy
+wake(id, path, due_at, state, snoozes, decided_at, reason)
+rank(target_kind, target_id, score, updated_at)
 inbox(id, ts, text, project_id, note_path)
-apps(id, project_id, name, run_cmd, last_run)
-meta(key, value)                       -- last usn, journal id, budget, exclusions
+meta(key, value)                       -- last usn, journal id, budget, exclusions, clock stamps
+files_fts USING fts5(path, body, tokenize='unicode61')
 ```
+
+`apps` (run tracking) is not built; it comes with W14. Search and timeline order by keyset:
+search on `(score, last_seen, id)`, timeline on `(ts, id)`. Pages never use `OFFSET`.
+Search drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)`
+and checks FTS5 membership per row, so it walks rows in final order and stops at 50 hits.
 
 Full text search: SQLite FTS5 (its built-in text index). Tantivy only above about ten million documents.
 
-Disk budget for copies: 2% of the volume, 20 GB maximum by default, 90 days by default. Old ones go first, oldest first. The ledger line stays, so the system still says what happened.
+Disk budget for copies: 2% of the volume, 20 GB maximum (`budget_for_volume_bytes`).
+Prune removes the oldest copies first and never a copy from the last 7 days. The
+ledger line stays, so the system still says what happened. The 90-day retention
+from the early design is not built; 7 days is the kept window today.
 
-Builder of each file: the `events.writer` column keeps the tool per change, so the timeline can group a block by tool. A file does not keep one writer; each change does.
+Builder of each file: the `events.writer` column keeps the tool per change, so the timeline can group a block by tool. A file does not keep one writer; each change does. Content-signature fallback and per-writer confidence arrive in W20.
 
 ---
 
@@ -229,35 +255,44 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 
 ## 12. Keys
 
-- **Ctrl+K** — search, from any screen
-- **Ctrl+Shift+Space** — inbox. Write one line anywhere
-- **Ctrl+Shift+P** — pause the current session
-- **Ctrl+Shift+R** — resume the last session
-- **Ctrl+Z** — undo the last ledger line
+- **Ctrl+K** — search and actions, from any screen (built, W6)
+- **Ctrl+Shift+Space** — inbox. Write one line anywhere (global hotkey, built W8; tray open also shows Today)
+- **Ctrl+Shift+P** — pause the current session (global hotkey and tray item, built W5)
+- **Ctrl+Shift+R** — resume the last session (global hotkey and tray item, built W5)
+- **Ctrl+Z** — undo the last ledger line (and an always-visible Undo control, built W6)
+- **1–6** — Today, Timeline, Projects, Search, Rescue, Inbox (built W7–W9)
+- **F8** — more search results / older timeline events; **Esc** closes an overlay
+- **Up / Down / Enter** — move and choose in the palette and lists
 
 ---
 
 ## 13. Build order
 
-**v0.1 — the promise**
-1. Schema, `fid` identity, index.
-2. USN watcher, `notify` fallback, stored last USN, start-up catch-up.
-3. Foreground window watcher for opens and session length.
-4. Checkpoints, blobs, ledger, Undo.
-5. Project detection by markers.
-6. Timeline with sessions and Resume.
-7. Pause and Resume points.
-8. Wake queue and the weekly review.
-9. Inbox.
+**v0.1 — the promise (built through W12, 16 December 2026)**
+1. [x] Schema, `fid` identity, index.
+2. [x] USN watcher, `ReadDirectoryChangesW` fallback, stored last USN, catch-up with four named paths (forward, wrapped, recreated, long absence), nightly disk-versus-index report.
+3. [x] Foreground window watcher for opens and session length (15 s tick; estimated length marked when no open was seen).
+4. [x] Checkpoints, blobs, ledger, Undo for every ledger line (Recycle Bin first for a delete, snapshot next, else a `no copy` line); snapshot budget enforced with oldest-first prune and a real 7-day keep.
+5. [x] Project detection by markers and a Project screen with the last 3 files to continue.
+6. [x] Timeline with sessions, virtualised rows, Resume, and the resizable sidebar pane (`gpui-panes`, 120 ms motion, width remembered).
+7. [x] Pause and Resume points from the tray, global keys, the CLI and the Resume screen.
+8. [x] Wake queue and the weekly review: five answers a week, Keep / Snooze / Let go, third snooze auto Let go, history, default Let go.
+9. [x] Inbox: one line from Ctrl+Shift+Space, monthly note, indexed at once, shown on Today and the project card.
+10. [x] Search and palette: FTS5 prefix, Rank then recency, keyset pages of 50, grouped results, marked snippets.
+11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms.
+12. [x] The speed guard: make, scan, search, watch, timeline, rank, scan --mft, gate (12 checks).
+13. [x] Clock: one background thread owns rank hourly, Wake weekly, nightly check and nightly prune.
+14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus measured (cold scan 553.4 s, warm 142.2 s, 0 missing; the scan's quadratic project lookup fixed to a root map and parent walk); MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
 
-**v0.2 — the reach**
-- Shell namespace extension, so Filex appears in other apps' Open and Save dialogs.
-- Saved collections and duplicate awareness.
-- Apps: run and last-run tracking.
+**v0.2 — the reach (W13–W17 in the roadmap)**
+- Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
+- Shell namespace extension is cut from 1.0 (see roadmap §8).
+- Saved collections and duplicate awareness (W15).
+- Apps: run and last-run tracking (W14).
+- Installer, first-run flow, signed update, crash notes (W16–W17).
 
-**v0.3 — the intelligence**
-- Local model for plain-question search, then optional AI.
-- Agent awareness: group files by the tool that wrote them.
+**v0.3 — the intelligence (W18–W21 in the roadmap)**
+- "Why this is here", offline embedding trial, writer confidence, keys and Narrator (W18–W21).
 
 **Never**
 - Move, rename or reorganise a file on its own. Filex reads by default. Every write needs a click.
@@ -333,14 +368,21 @@ A GPUI window is drawn by Filex itself, on the GPU. There is no second engine an
 
 ### 15.3 What GPUI does not give us
 
-| Need | State in gpui 0.3.0 | Plan |
+| Need | State in gpui 0.3.0 | What we built (state, 16 Dec 2026) |
 |---|---|---|
-| Tray icon | Not in core | Use the `gpui-tray` crate. Check it first |
-| Global hotkey | Not in core | Use `global-hotkey`, plus work to wake the app from its thread |
-| Windows toast | Not in core | Build it, or use a crate (§16) |
-| Text input with IME | In core, but the widget is yours | Use `gpui-component`, or write one field |
-| Lists, tables, buttons | Not in core | `gpui-component` from GPUI Kit: 60+ components |
-| Screen reader | AccessKit, added May 2026, new | Test with Narrator early, not at the end |
+| Tray icon | Not in core | Built in W4 with raw Win32 `Shell_NotifyIconW` on a hidden shell window; menu Open, Pause, Resume, Quit. No crate. |
+| Global hotkey | Not in core | Built in W4 with raw `RegisterHotKey` on the same hidden window. Ctrl+Shift+Space, Ctrl+Shift+P, Ctrl+Shift+R run on GPUI's main thread. No crate. |
+| Windows toast | Not in core | Not built. Wake cards live on the Rescue screen. |
+| Text input with IME | In core, but the widget is yours | One-line inputs are hand-typed from keystroke events (palette, Inbox, add folder). IME and selection are not solved (W21). |
+| Lists, tables, buttons | Not in core | `uniform_list` with hand-drawn rows and buttons. `gpui-component` is not used. |
+| Screen reader | AccessKit, added May 2026, new | Not tested yet (W21). |
+| Resizable panels | Not in core | Workspace crate `gpui-panes`: drag, width remembered on disk, 120 ms eased collapse. |
+
+A measured limit: a warm reopen from the tray takes 118–155 ms, over the 100 ms law.
+GPUI 0.3.0 rebuilds the D3D11 device when the window opens and a direct
+`D3D11CreateDevice` call alone takes 94–102 ms. Keeping the device alive in the
+tray makes the open 30 ms but holds 56.5 MB in the tray. W4 keeps the light tray
+and records the miss in `PERF.md`.
 
 The price is weeks of shell work that Tauri gives free. We accept the price. We pay part of it back with crates (§16).
 
@@ -366,13 +408,13 @@ Three rules:
 
 Names below were checked free on crates.io on 14 December 2026.
 
-| Crate | What it does | Why Filex needs it |
-|---|---|---|
-| `gpui-hotkey` | Register a global key, and wake a GPUI app from another thread | Ctrl+Shift+Space |
-| `gpui-panes` | Resizable side panels, width remembered, 120 ms motion | Every screen |
-| `gpui-notify` | Windows toast with the app identity set correctly | Wake cards |
+| Crate | What it does | Why Filex needs it | State, 16 Dec 2026 |
+|---|---|---|---|
+| `gpui-hotkey` | Register a global key, and wake a GPUI app from another thread | Ctrl+Shift+Space | Deferred: the hidden shell window already gives the key its main-thread hop, with no crate (W4) |
+| `gpui-panes` | Resizable side panels, width remembered, 120 ms motion | Every screen | Built as a workspace crate `crates/gpui-panes` in W7, not published; used for the sidebar |
+| `gpui-notify` | Windows toast with the app identity set correctly | Wake cards | Not started |
 
-The hard part of `gpui-hotkey` is not the key. It is that the key arrives on a system thread, and GPUI state can only change on its own thread. The crate hides that hop.
+The hard part of `gpui-hotkey` is not the key. It is that the key arrives on a system thread, and GPUI state can only change on its own thread. The crate hides that hop. The shell window solves the same problem inside the app today.
 
 The hard part of `gpui-notify` is the Windows App User Model ID. A toast with no identity shows as an unknown app, or does not show at all.
 
@@ -388,19 +430,24 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 |---|---|---|
 | One process. No helper processes, no browser engine | a second process costs more than every other saving together | done |
 | No IPC and no JSON between the engine and the window | a row becomes a `SharedString`; no serialise step at all | done |
-| Read once, before the window opens | a frame does no disk work; measured at 2 ms | done |
-| Draw only the rows on screen | 100,000 rows cost the same memory as 18 | done |
-| Free the GPU renderer when the window closes | the window holds about 60 MB; the tray should hold far less | to test |
+| Read once, before the window opens | a frame does no disk work; measured at 2 ms | done (each screen reads when it opens, never in a frame) |
+| Draw only the rows on screen | 100,000 rows cost the same memory as 18 | done (uniform_list on Today and Timeline) |
+| Free the GPU renderer when the window closes | the window holds about 60 MB; the tray should hold far less | done in W4: tray settles near 35 MB |
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
-| Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | to do |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done |
+| Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
+| Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.06 MB after W5–W13 |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
-| Store old bytes once per content hash | ten copies of one file cost one | done |
-| USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | to do (v0.1) |
+| Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
+| USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
+| Nothing is lost in silence | a change must end in a ledger line or a clear mark | done: ledger, catch-up paths, nightly check report, `no copy` marks |
 
 Two things this project will not do, because they cost more than they save: a second process for search, and a copy of a file into a private store.
 
-The renderer is the current floor at about 60 MB. The next measurement is a window that closes to the tray. If the renderer is not released, the tray state holds 60 MB, and that breaks the tray budget in `bench/budgets.toml`. The switch is named in `ROADMAP.md` §7.
+The renderer floor was measured in W4: a closed window returns the tray to about 35 MB
+working set (40 MB budget). The window itself stays at 58–60 MB against a 90 MB
+budget. The open law is the one number that does not hold yet: warm reopen is
+118–155 ms against 100 ms, because GPUI rebuilds the D3D11 device (94–102 ms alone).
 
 ---
 
@@ -409,3 +456,14 @@ The renderer is the current floor at about 60 MB. The next measurement is a wind
 `ROADMAP.md` holds the six-month plan: 26 weeks, one gate a month, and the speed guard that keeps §15.1 true. `PERF.md` holds the weekly numbers. The design decides what is true; the roadmap decides when it becomes true; the perf log decides whether it stayed true.
 
 If §13 and `ROADMAP.md` disagree about order, the roadmap wins. §13 is the shape of the product; the roadmap is the promise of a date. One exception is named in the roadmap §8: the shell namespace extension is cut from 1.0.
+
+**Completion state, 16 December 2026.** W1–W13 are built: the engine, the
+watcher paths, the shell, all six screens, the speed guard, the scale tools and
+the snapshot budget with restore preview. What remains for 1.0 is W14–W26 in
+the roadmap: install and update, search tuning against real queries,
+accessibility, battery and hardware tests, the beta and the release. One law is
+still a miss and three checks are not yet proven on a real desktop: warm reopen
+from the tray (118–155 ms against 100 ms), scroll frames with a person
+scrolling, and the MFT fast path, which needs Administrator rights. A real
+full-disk snapshot run is also not done. The truth for every week is in
+`ROADMAP.md` and `PERF.md`.

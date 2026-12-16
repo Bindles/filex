@@ -14,39 +14,50 @@ The promise is smaller and true: **if a thing goes away, Filex tells you, keeps 
 
 ## What works today
 
-Filex is an early build. This table is the truth, not the roadmap.
+Filex is an early build, built through W12 of the roadmap. This table is the truth, not the roadmap.
 
 | Part | State |
 |---|---|
 | Index, file identity, projects, sessions, rank, Wake queue, ledger | works |
 | NTFS change journal reader | works: 28.5M records/s, no admin needed |
-| CLI `filexd` (24 commands) | works |
-| GPUI window | one screen, reads the index, 199 ms cold start |
-| Speed guard `filex-bench` | works: 100,000 file corpus, gate green, 10 checks |
+| CLI `filexd` (29 commands) | works: scan, check, journal, catchup, watch, roots, exclude, projects, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
+| GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); 199 ms cold start (W4 probe) |
+| Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets |
+| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.18 ms p95 over 100,000 events |
+| Pause and Resume | works: tray items, `Ctrl+Shift+P` / `Ctrl+Shift+R`, a resume point (project, open files, one line), the Resume screen |
+| Undo | works: Undo control and `Ctrl+Z` for every ledger line; a delete comes back from the Recycle Bin first, then a saved copy, else a `no copy` line |
+| Inbox | works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once; shown on Today and the project card |
+| Foreground window watcher | works: opens and session length (15 s tick); estimated length is marked *estimated* |
+| Catch-up and nightly check | works: four named catch-up paths (forward, wrapped, recreated, long absence); a nightly disk-versus-index report that fixes nothing |
+| Speed guard `filex-bench` | works: 100,000 file corpus, gate green, 12 checks |
 | Live watcher: journal into the index | works: `filexd watch`, 300 files and 50 deletes live with 0 missing; 0 lost in a 4,000 file bench |
-| Watch roots and exclusions | works: `filexd roots add|remove`, `filexd exclude add|remove`; scan and watch honor them |
+| Watch roots and exclusions | works: `filexd roots add\|remove`, `filexd exclude add\|remove`; add a root in the app from `Ctrl+K` (Add watched folder) or the CLI |
 | Fallback watcher (no journal) | works: `filexd watch --fallback <folder>`; the app starts it for roots without a journal |
 | Targeted rescan | works: a gap or fallback overflow queues folders; `filexd rescan [folder]` walks only them |
-| Tray, hotkey, single instance | works: tray icon (Open and Quit; Pause and Resume wait for W5), Ctrl+Shift+Space, one instance; closing the window stays in the tray and releases the GPU session |
-| One-click Pause and Resume | next |
-| Five of the six screens | next |
+| Tray, hotkeys, single instance | works: tray icon (Open, Pause, Resume, Quit), `Ctrl+Shift+Space`, `Ctrl+Shift+P`, `Ctrl+Shift+R`, one instance; closing the window stays in the tray and releases the GPU session (about 35 MB) |
+| Crash safety | works: 10 forced kills during scan, write and checkpoint, 10 clean restarts, 0 corrupt reads |
+| MFT fast path | built behind `filexd scan --mft` and `filex-bench scan --mft`; needs Administrator rights, so it fails cleanly with error 5 on a standard account |
+| Shell namespace extension | cut from 1.0 (see `ROADMAP.md` §8) |
 
 ## The numbers
 
-Measured on one Windows 11 PC on 14 and 15 December 2026, release build. This table is a snapshot. The log is [`PERF.md`](PERF.md); the only budgets are in [`bench/budgets.toml`](bench/budgets.toml).
+Measured on one Windows 11 PC on 14–16 December 2026, release build. This table is a snapshot. The log is [`PERF.md`](PERF.md); the only budgets are in [`bench/budgets.toml`](bench/budgets.toml).
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files, empty index | 12.8 s on a quiet disk; 29 to 36 s under load |
-| Search p95, 100,000 files | 13.3 to 33.7 ms (load varies; p50 8.8 to 20.5 ms) |
-| Change on disk to ledger line | 0.6 to 2.0 ms (load varies) |
+| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 57.4 s cold / 13.4 s warm in the final gate while other work loaded the PC |
+| Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing |
+| Search p50 / p95, 100,000 files | 9.5 ms / 16.7 ms in the final gate under load; 4.6 ms / 7.9 ms standalone with ranked scores (budget 20 / 50 ms) |
+| Timeline page, 100,000 events | 0.14–0.25 ms p50, 0.18–0.27 ms p95 for 200 rows (budget 8 ms) |
+| Rank rescore, 100,000 files | 2.15 s, 100,300 rows |
+| Change on disk to ledger line | 1.7 ms in the final gate; 0.6 to 2.0 ms across runs |
 | Change journal read | 28.5M records/s |
-| Tests | 48 pass; speed gate 10 checks |
-| App on disk | 9.46 MB |
-| Window memory | 58 to 60 MB |
-| Tray memory | 35 to 38 MB working set (14 MB private settled) |
+| Tests | 84 pass; speed gate 12 checks |
+| App on disk | 10.06 MB |
+| Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W13) |
+| Tray memory | 35 to 38 MB working set (14 MB private settled; W4 probe) |
 | Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |
-| Cold start | 199 to 272 ms quiet; up to 477 ms under load (budget 300 ms) |
+| Cold start | 199 to 272 ms quiet; up to 477 ms under load (budget 300 ms; W4 probe) |
 
 ## Build and run
 
@@ -61,12 +72,37 @@ cargo build --release
 
 `filexd watch` catches up from the stored journal place, then follows the
 journal. A change on disk becomes a row and a ledger line in about a
-millisecond. A journal that wrapped or restarted is walked from the folders and
-named in the ledger. `filexd log` shows what happened.
+millisecond. A journal that wrapped, restarted, or was closed for more than
+three days is walked from the folders and named in the ledger. `filexd log`
+shows what happened.
 
 `Filex.exe` reads `%LOCALAPPDATA%\Filex\filex.db` unless `FILEX_DB` points elsewhere.
 
-`Filex.exe` runs one instance per session. Closing the window leaves Filex in the tray with the GPU session released. Press `Ctrl+Shift+Space` or use the tray icon to reopen it; quitting is in the tray menu. A second `Filex.exe` launch wakes the first window and exits. The Pause and Resume tray entries are grayed until W5.
+`Filex.exe` runs one instance per session. Closing the window leaves Filex in the tray with the GPU session released. Press `Ctrl+Shift+Space` or use the tray icon to reopen it; quitting is in the tray menu. A second `Filex.exe` launch wakes the first window and exits.
+
+### Keys in the window
+
+| Key | Action |
+|---|---|
+| `1`–`6` | Today, Timeline, Projects, Search, Rescue, Inbox |
+| `Ctrl+K` | Search and actions (grouped files, projects, notes, actions) |
+| `Ctrl+Shift+Space` | Inbox: write one line from any app |
+| `Ctrl+Shift+P` | Pause: save this moment with one line of intent |
+| `Ctrl+Shift+R` | Resume the last pause point |
+| `Ctrl+Z` | Undo the last ledger line |
+| `F8` | More search results / older timeline events |
+| `Esc` | Close an overlay |
+
+### Command line extras
+
+```bash
+./target/release/filexd.exe today          # continue, alive, changed today, wake
+./target/release/filexd.exe rescue         # missing files, no copy marks, default answers
+./target/release/filexd.exe check          # nightly disk-versus-index report (fixes nothing)
+./target/release/filexd.exe wake --history # past Keep / Snooze / Let go answers
+./target/release/filexd.exe clock --once   # run the due periodic jobs once
+./target/release/filexd.exe scan "D:\Work" --mft   # MFT fast path (needs Administrator)
+```
 
 ### Watched folders, exclusions and the fallback
 
@@ -81,12 +117,12 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 ./target/release/filexd.exe rescan            # walk queued dirty branches
 ```
 
-- **Roots.** `filexd roots add|remove <folder>` changes the watched folders. Scan and watch honor them. The window lists the roots; it has no folder picker yet, so add roots with the CLI (the text field arrives in W6).
+- **Roots.** `filexd roots add|remove <folder>` changes the watched folders. Scan and watch honor them. In the window, `Ctrl+K` and *Add watched folder* adds one too.
 - **Exclusions.** `filexd exclude add|remove <pattern>` adds a skip pattern: a folder or file name, a path prefix, or a name with `*` wildcards. Case does not matter. A scan skips excluded folders and files; the watch and fallback paths drop new changes under them. An exclusion is a skip rule, not a delete rule: an old row stays in the index, but a later scan marks it missing, so it leaves the live list and search.
 - **Fallback watcher.** A network share, a non-NTFS disk, or a volume whose journal cannot be opened cannot be covered by the journal reader. `filexd watch --fallback <folder>` watches such a folder with `ReadDirectoryChangesW` (raw Win32 calls, no new crate). It uses the same record shape and apply path, writes ledger lines with source `fallback`, and never touches the journal cursor. The app starts the same watcher for each root whose volume has no readable journal and walks those roots once at startup to cover changes made while it was closed.
 - **Rescan.** A journal gap queues the watched roots; a fallback buffer overflow queues its folder. `filexd rescan` walks the queued branches; `filexd rescan <folder>` adds that branch to the queue and walks the queue. A fallback overflow writes one `gap` line first, then walks its folder again.
 
-Limits today: the window has no root picker; the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray.
+Limits today: the MFT success path and a 1M search run are not measured (the MFT call needs Administrator); the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; scroll frames with a person scrolling have not been measured; the window memory, cold start and warm open were measured in W4 and not re-measured after W5–W13. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray.
 
 ### The speed guard
 
@@ -106,7 +142,7 @@ cargo build --release
 ## Docs
 
 - [`DESIGN.md`](DESIGN.md): the spec, the promise and the limits.
-- [`ROADMAP.md`](ROADMAP.md): 26 weeks, six gates.
+- [`ROADMAP.md`](ROADMAP.md): 26 weeks, six gates, and where the code stands today.
 - [`PERF.md`](PERF.md): the numbers, week by week.
 - [`bench/budgets.toml`](bench/budgets.toml): the only copy of every budget.
 - [`docs/`](docs/index.html): the source of the [live site](https://bindles.github.io/filex/), with the how and why pages and the build log.

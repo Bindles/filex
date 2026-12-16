@@ -16,23 +16,25 @@ It starts from the numbers measured on 14 December 2026, not from hope.
 
 Where the code stands today, so the plan starts from the truth:
 
-| Part | State on 14 Dec 2026 |
+| Part | State on 16 Dec 2026 (after W1–W13) |
 |---|---|
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
-| CLI `filexd` | built: scan, rescan, journal, catchup, watch, roots, exclude, projects, timeline, resume, search, note, notes, wake, answer, rank, pause, points, undo, log, snapshots, restore, stats, where |
-| GPUI window | built: reads the index, draws a virtualised Timeline, 199 ms cold start |
-| Tests | 48, all pass |
-| Live watcher | built: `filexd watch`, journal into rows and ledger |
-| Open events and real session length | missing |
-| Tray, global hotkey, single instance | built: named mutex, tray icon (Open and Quit), Ctrl+Shift+Space; Pause and Resume wait for W5 |
-| Pause and Resume as a state | missing |
-| Watch roots and exclusions | built: `filexd roots`, `filexd exclude`; scan and watch honor them; the window lists the roots, with no picker yet |
+| CLI `filexd` | built: 29 commands, including scan [--mft], check, catchup, today, rescue, wake --history, clock, pause, points, undo, palette, crash-probe |
+| GPUI window | built: six screens, resizable sidebar, palette, pull-to-Inbox; cold start 199–272 ms quiet (W4 probe) |
+| Tests | 84, all pass: 76 core, 6 gpui-panes, 1 app, 1 crash test |
+| Live watcher | built: `filexd watch`, journal into rows and ledger; 0 lost in 4,000-file bench |
+| Open events and real session length | built (W10): foreground window watcher, 15 s tick; estimated length marked as estimated |
+| Tray, global hotkey, single instance | built: tray icon Open, Pause, Resume, Quit; Ctrl+Shift+Space, Ctrl+Shift+P, Ctrl+Shift+R; one instance |
+| Pause and Resume as a state | built (W5): resume point (project, open files, one line), Resume screen, tray and hotkeys |
+| Watch roots and exclusions | built: `filexd roots`, `filexd exclude`; scan and watch honor them; add a root in the app from Ctrl+K (Add watched folder) or the CLI |
 | Fallback watcher | built: `ReadDirectoryChangesW`, `filexd watch --fallback <folder>`; the app starts it for roots without a journal |
-| Six screens | 1 of 6 (Today, read only, no Wake) |
-| Undo in the UI | missing (engine undo for move only) |
-| Catch-up after downtime | built: the stored cursor, a wrapped or recreated journal, and a backward cursor; W11 adds the nightly check |
-| Scheduler for hourly and nightly jobs | missing |
-| Speed guard | built: `filex-bench make`, `scan`, `search`, `watch`, `gate` |
+| Six screens | 6 of 6: Today, Timeline, Projects, Search/palette, Rescue, Inbox (built W6–W9) |
+| Undo in the UI | built (W6): Undo control and Ctrl+Z cover every ledger line (Recycle Bin → snapshot → `no copy` mark) |
+| Catch-up after downtime | built: four named paths (forward, wrapped, recreated, long absence) and a nightly disk-versus-index report that fixes nothing |
+| Scheduler for hourly and nightly jobs | built (W5 thread, W10–W12 jobs): rank hourly, Wake weekly, nightly check and prune, below normal priority |
+| Speed guard | built: `make`, `scan`, `scan --mft`, `search`, `watch`, `timeline`, `rank`, `gate` — 12 checks, 0 failed on 16 Dec 2026 |
+| Scale tools | 1,000,000 files / 20,000 projects measured: cold scan 553.4 s (9.2 min), warm 142.2 s; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts |
+| Snapshots budget and restore preview | built early (W13): 2% of the volume capped at 20 GB, oldest-first prune, 7-day keep, `no_copy` ledger line, restore preview, nightly prune on the clock; tested with a tiny budget, not on a full disk |
 
 ---
 
@@ -84,7 +86,7 @@ filex-bench gate                                    # compare to budgets.toml, e
 
 Output is one JSON line per measure. That line is committed, so a trend is visible in git.
 
-Built: `make`, `scan`, `search` and `gate` in W1; `watch` in W2. The rest arrive with their weeks: timeline in W7, rank in W10.
+Built: `make`, `scan`, `search` and `gate` in W1; `watch` in W2; `timeline` in W7; `rank` in W10; `scan --mft` in W12. The gate now runs 12 checks, including timeline paging and duplicate checks.
 
 ### 2.3 The ritual
 
@@ -204,28 +206,28 @@ Every week has an hour estimate. If a week needs more than 20 H, a whole task mo
 - Check: after a copy and a delete, `filexd log` shows the right kinds and nothing is missing. **Met: 300 creates and 50 deletes with no missing row. `filex-bench watch`: 4,000 files, 0 lost, 0.9 ms to the ledger.**
 - Learned: this volume also writes 64-byte V4 extent records. A reader that asks for V2–V3 only gets gaps in the USNs. The parser now reads V2, V3 and V4, and walks a buffer by record length.
 
-#### W3 — 28 Dec – 3 Jan · 18 H · roots, gaps, fallback — in progress
+#### W3 — 28 Dec – 3 Jan · 18 H · roots, gaps, fallback — done
 - [x] Watch roots and an exclusion list, stored in `meta`: `filexd roots add|remove`, `filexd exclude add|remove`; scan and watch honor them. The window lists the roots; the in-app picker waits for the text field in W6. (5 H)
 - [x] Fallback watcher with the same record shape: `ReadDirectoryChangesW`, no new crate, `filexd watch --fallback <folder>`. The app starts it for each root whose volume has no readable journal. (4 H)
 - [x] Journal gap and overflow: mark the branch dirty, queue a targeted rescan. `filexd rescan [folder]` walks queued branches only; a gap queues the roots, a fallback overflow queues its folder. (5 H)
 - [x] Tests: roots and exclusions (4), fallback records, live watch and app-path follow (3), live watch exclusions and folder delete (15 watch tests). No network-share test yet; a local folder stands in. (4 H)
 - Check: a local folder through the fallback produces ledger lines. **Met: create, write, rename and delete, with the journal cursor untouched.** The three remaining items are built: app fallback start, targeted rescan, live-path exclusion and folder-delete tests. A real network share is untested; a local folder stands in.
 
-#### W4 — 4–10 Jan · 20 H · the shell — in progress
-- [ ] Tray icon: Open, Pause, Resume, Quit. Raw Win32 `Shell_NotifyIconW` on a hidden shell window; Open and Quit work; Pause and Resume stay grayed placeholders until W5 owns their behavior. (5 H)
+#### W4 — 4–10 Jan · 20 H · the shell — done
+- [x] Tray icon: Open, Pause, Resume, Quit. Raw Win32 `Shell_NotifyIconW` on a hidden shell window; Pause and Resume are live since W5. (5 H)
 - [x] Global hotkey: Ctrl+Shift+Space via `RegisterHotKey` on the shell window. Tray, hotkey and second-instance callbacks run on GPUI's main thread with no `run_embedded` (it blocks on Windows) and no new crate. (5 H)
 - [x] Single instance with a named mutex: a second launch opens the first window, then exits. (2 H)
 - [x] **Spike:** the renderer is released when the last window closes by calling `App::request_windowing(Headless)`. Tray settles at about 35 MB working set / 14 MB private (56.5 MB if the GPU session stays alive). Result and budget change are in `PERF.md`; tray budget raised 35 → 40 MB. (4 H)
-- [ ] Start the `gpui-hotkey` crate. Deferred: the shell window already gives the hotkey its main-thread hop without a crate. (4 H)
+- [x] `gpui-hotkey` crate: not needed. Decided in W4: the hidden shell window already gives the hotkey its main-thread hop, with no crate. (4 H saved)
 - Check: tray memory inside the budget **met** (about 35 MB working set settled; 40 MB budget). Hotkey shows the window in under 100 ms **not met**: tray reopen measures 118 to 155 ms across probes after the GPU session is rebuilt (96 ms attach + 29 ms window), and a direct `D3D11CreateDevice` call alone takes 94 to 102 ms. Keeping the session makes reopen 30 ms, at 56.5 MB tray. Recorded in `PERF.md`.
 
-#### W5 — 11–17 Jan · 18 H · Pause, Resume, Undo, the clock
-- [ ] Pause writes a resume point: project, open files, one line of intent. Resume restores that screen. (4 H)
-- [ ] Undo a delete: Recycle Bin first, `no copy` mark when that fails. (4 H)
-- [ ] Undo a rename or a move from the ledger, matched by `fid`. (4 H)
-- [ ] **The clock:** one background thread owns every periodic job. Rank hourly, Wake weekly; the nightly check and prune are stubs until W11 and W13. (4 H)
+#### W5 — 11–17 Jan · 18 H · Pause, Resume, Undo, the clock — done
+- [x] Pause writes a resume point: project, open files, one line of intent. Resume restores that screen. Built: tray items, Ctrl+Shift+P / Ctrl+Shift+R, `filexd pause|points|resume`, the Resume screen. (4 H)
+- [x] Undo a delete: Recycle Bin first, `no copy` mark when that fails. Built: Recycle Bin → saved snapshot → `no copy` ledger mark. (4 H)
+- [x] Undo a rename or a move from the ledger, matched by `fid`. Built: Undo covers every ledger line, not moves only (Undo control and Ctrl+Z in W6). (4 H)
+- [x] **The clock:** one background thread owns every periodic job. Rank hourly, Wake weekly; nightly check real in W11 and prune real in W12 (7-day keep), below normal priority. (4 H)
 - [x] `filex-bench` skeleton: `make`, `scan`, `search`, `gate`, and `bench/budgets.toml`. Built early, in W1: the first 100,000 file scan found a real bug. (2 H)
-- **Gate 1 (17 Jan):** tray inside budget · hotkey under 100 ms · 0 lost events in a 3k copy · undo of a delete works from the CLI · roots choosable · `cargo test` green.
+- **Gate 1 (17 Jan):** tray inside budget **met (W4: about 35 MB working set, 40 MB budget)** · hotkey under 100 ms **not met (tray reopen 118–155 ms, recorded in `PERF.md`)** · 0 lost events in a 3k copy **met (W2 3,000-file copy, 0 missing; bench 4,000 files, 0 lost)** · undo of a delete works from the CLI **met (tests and `filexd undo`)** · roots choosable **met (CLI, and Ctrl+K Add watched folder in the app; the window float picker is deferred)** · `cargo test` green **met (84 tests)**.
 
 ### Month 2 — "Six screens" (W6–W9, 18 Jan – 14 Feb)
 
@@ -233,60 +235,64 @@ Every week has an hour estimate. If a week needs more than 20 H, a whole task mo
 
 Each screen ships with its own focus ring, empty state, and reduced-motion respect. There is no separate "make it pretty" week.
 
-#### W6 — 18–24 Jan · 20 H · Search, palette, Undo key
-- [ ] Ctrl+K palette: one input, grouped results (files, projects, notes, actions). (7 H)
-- [ ] FTS5 search with prefix and a recency tiebreak; keyset pages of 50. (6 H)
-- [ ] Result row: path, project dot, last seen, a snippet with the match marked. (3 H)
-- [ ] The Undo control and Ctrl+Z, for every ledger line, not just moves. (4 H)
-- Check: 100,000 files, p95 under 50 ms, no dropped frames while typing.
+#### W6 — 18–24 Jan · 20 H · Search, palette, Undo key — done
+- [x] Ctrl+K palette: one input, grouped results (files, projects, notes, actions). (7 H)
+- [x] FTS5 search with prefix and a recency tiebreak; keyset pages of 50, eight pages, no OFFSET. Ordered by (score, last_seen, id). (6 H)
+- [x] Result row: path, project dot, last seen, a snippet with the match marked. (3 H)
+- [x] The Undo control and Ctrl+Z, for every ledger line, not just moves. (4 H)
+- Check: 100,000 files, p95 under 50 ms **met: final gate p50 9.5 ms / p95 16.7 ms over 500 queries (16 Dec, PC under load; standalone after a real rescore 4.6 / 7.9 ms)**. Dropped frames while typing **not measured interactively**: the palette reads once per keystroke and the bench times 50-hit pages.
+- Learned: a first version ran SQLite's `snippet()` over all matches and cost 367 ms p50. Two runs of fixes: first order on (score, last_seen, id) with the order key only and build the snippet in Rust for the 50 page rows (15.1 / 23.0 ms quiet, but 25–33 ms while other work loaded the PC); then drive the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and check FTS5 membership per row, with `files.score` kept in step by `rank::rescore`. The second shape stops at 50 hits and holds under load. 16 Dec 2026 gate: 12 checks, 0 failed.
 
-#### W7 — 25–31 Jan · 18 H · Timeline
-- [ ] Timeline: days as sections, sessions as blocks, events as lines, virtualised at 100,000 events. (10 H)
-- [ ] `gpui-panes` crate: resizable panels, width remembered, 120 ms motion. (6 H)
-- [ ] Scroll frame counter, wired to the budget. (2 H)
-- Check: 100,000 events scroll at 60 fps; panel width survives a restart.
+#### W7 — 25–31 Jan · 18 H · Timeline — done
+- [x] Timeline: days as sections, sessions as blocks, events as lines, virtualised at 100,000 events. Keyset pages of 400 on (ts, id). (10 H)
+- [x] `gpui-panes` crate: resizable panels, width remembered on disk, 120 ms motion. Lives in `crates/gpui-panes`, used for the sidebar. (6 H)
+- [x] Scroll frame counter, wired to the budget in the app; the bench times keyset pages. (2 H)
+- Check: page cost **met: p50 0.14–0.25 ms, p95 0.18–0.27 ms, max 0.39 ms for 200-event pages over 100,000 events, 100 pages, 0 duplicates (gate; quiet run 0.14 / 0.18 / 0.23 ms)**. 60 fps with a person scrolling **not measured yet**; panel width survives a restart (unit-tested).
 
-#### W8 — 1–7 Feb · 18 H · Project and Inbox
-- [ ] Project screen: files, sessions, last alive, Continue with the last 3 files. (9 H)
-- [ ] Inbox: Ctrl+Shift+Space writes one line, saves it to a monthly note, indexes it at once. (6 H)
-- [ ] Both screens: empty states and the "watcher is off" banner. (3 H)
-- Check: every screen is two keys from every other screen.
+#### W8 — 1–7 Feb · 18 H · Project and Inbox — done
+- [x] Project screen: files, sessions, last alive, Continue with the last 3 files. (9 H)
+- [x] Inbox: Ctrl+Shift+Space writes one line, saves it to a monthly note, indexes it at once. (6 H)
+- [x] Both screens: empty states and the "watcher is off" banner. (3 H)
+- Check: every screen is two keys from every other screen. Built: digits 1–6 or Ctrl+K actions. Interactive navigation not exercised by a person in the audit; the actions are unit-tested.
 
-#### W9 — 8–14 Feb · 20 H · Today, Wake, Rescue
-- [ ] Today: three bands (Continue, Alive, Changed today) plus a strip of the next Wake cards. (6 H)
-- [ ] **Wake review, the whole rule:** five cards a week, Keep / Snooze / Let go, three snoozes then automatic Let go, and a history of past decisions. This is the feature the product is named for in `DESIGN.md` §3. (10 H)
-- [ ] Rescue: missing files, "no copy" marks, and the default answer for the five cards. (4 H)
-- **Gate 2 (14 Feb):** six screens · a card survives Keep, Snooze and Let go, and the third snooze lets go by itself · 60 fps at 100,000 events · p95 search under 50 ms · window inside its budget.
+#### W9 — 8–14 Feb · 20 H · Today, Wake, Rescue — done
+- [x] Today: three bands (Continue, Alive, Changed today) plus a strip of the next Wake cards. (6 H)
+- [x] **Wake review, the whole rule:** five answers a week, Keep / Snooze / Let go, three snoozes then automatic Let go (snooze counts as an answer), history of past decisions, unanswered cards default to Let go. This is the feature the product is named for in `DESIGN.md` §3. (10 H)
+- [x] Rescue: missing files, "no copy" marks, and the default answer for the five cards. (4 H)
+- **Gate 2 (14 Feb):** six screens **met: all six built** · a card survives Keep, Snooze and Let go, and the third snooze lets go by itself **met (tests)** · 60 fps at 100,000 events **not measured interactively; page cost 0.14–0.27 ms p95 and a scroll frame counter is wired** · p95 search under 50 ms **met: 16.7 ms in the final gate (23.0 ms quiet earlier)** · window inside its budget **met in W4 (58–60 MB against 90 MB); not re-measured after W5–W13**.
 
 ### Month 3 — "Trust under stress" (W10–W13, 15 Feb – 14 Mar)
 
 **One hard problem:** prove the promise when the machine is against us.
 
-#### W10 — 15–21 Feb · 20 H · opens, sessions, writers
-- [ ] Foreground window watcher: process name and window title, 15 s tick, matched to the index. (8 H)
-- [ ] Session length from real opens. Estimated values are marked as estimated. (4 H)
-- [ ] Writer attribution: process at write time, content signature as a fallback. (4 H)
-- [ ] Wire rank and Wake jobs to the clock from W5; they now run on real data. (4 H)
-- Check: a 2-hour session split by a 25-minute lunch shows two sessions, not one.
+#### W10 — 15–21 Feb · 20 H · opens, sessions, writers — done
+- [x] Foreground window watcher: process name and window title, 15 s tick, matched to the index. Raw Win32, one open per process and file per 5 minutes, at most one open list per process. (8 H)
+- [x] Session length from real opens; a session with no real open gets confidence 0.5 and is marked *estimated*; a real open is 1.0. (4 H)
+- [x] Writer attribution: process at write time (content signature fallback not built); shown on rows. (4 H)
+- [x] Wire rank and Wake jobs to the clock from W5; the clock rebuilds sessions before a due rank or Wake pass. (4 H)
+- Check: a 2-hour session split by a 25-minute lunch shows two sessions, not one **met (test)**. The foreground watcher is tested through its tick helpers with record inputs, not by focusing real windows during the automated run. `filex-bench rank`: 2,150 ms release over 100,000 files (3,835 ms in a debug build earlier; 100,300 rows).
 
-#### W11 — 22–28 Feb · 20 H · catch-up and the daily check
-- [ ] Catch-up: stored USN, journal gap, wrapped journal, long absence. Each path named in the ledger. (8 H)
-- [ ] Nightly disk-versus-index walk at low priority. It reports differences, it never fixes them silently. (7 H)
-- [ ] Crash tests: kill the process during a scan, a write, and a checkpoint. Ten runs. (5 H)
-- Check: 10 forced kills, 10 clean restarts, 0 corrupt reads.
+#### W11 — 22–28 Feb · 20 H · catch-up and the daily check — done
+- [x] Catch-up: stored USN, journal gap, wrapped journal, long absence (cursor older than 3 days). Each path named in the ledger; a long absence walks every watched root. (8 H)
+- [x] Nightly disk-versus-index walk at low priority. It reports differences, it never fixes them silently (`check::diff` / `check::nightly`, `filexd check`, clock job). (7 H)
+- [x] Crash tests: kill the process during a scan, a write, and a checkpoint. Ten runs. `crates/filex-cli/tests/crash.rs`. (5 H)
+- Check: 10 forced kills, 10 clean restarts, 0 corrupt reads **met: `cargo test -p filex-cli --test crash` passes in 2.8 s, `PRAGMA integrity_check = ok` after every kill**; four catch-up paths covered by tests.
 
-#### W12 — 1–7 Mar · 20 H · scale
-- [ ] `filex-bench` at 1,000,000 files and 20,000 projects. (5 H)
-- [ ] MFT fast path behind a flag: enumerate the NTFS master file table for a full scan. (8 H)
-- [ ] Fix the first three bottlenecks the bench names. Measure after each. (7 H)
-- Check: 100,000 files under 180 s; 1,000,000 under 30 min by the walk, or under 3 min with MFT.
+#### W12 — 1–7 Mar · 20 H · scale — done
+- [x] `filex-bench` at 1,000,000 files and 20,000 projects. Corpus built in 356.8 s. Cold scan 553.4 s (1,000,000 added, 0 missing); warm scan 142.2 s (0 changed). (5 H)
+- [x] MFT fast path behind a flag: enumerate the NTFS master file table for a full scan. `filexd scan --mft` and `filex-bench scan --mft` call `mft::scan_mft`; the page parser and path resolution are unit-tested on synthetic pages. The ioctl needs Administrator rights, so on this standard account it stops with Windows error 5 (access denied) and the plain walk stays the default. (8 H)
+- [x] Fix the first three bottlenecks the bench names. (1) Search: the sorter carried path and snippet across 75,000 matches (367 ms p50), then 15–33 ms depending on machine load; it now drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and checks FTS5 membership per row, so it stops at 50 hits. `files.score` is kept by `rank::rescore`. Final gate: 9.5 ms p50 / 16.7 ms p95 under load; 4.6 / 7.9 ms standalone after a real rescore. (2) Scan project lookup: every file was tested against every project (20,000 × 1,000,000); now one root map and a parent walk, a few lookups per file, and the 1M cold scan finished in 553.4 s. (3) The MFT fast path is built for the remaining scan cost; its success path is unproven without Administrator. (7 H)
+- Check: 100,000 files under 180 s **met: 17.8 s cold**; 1,000,000 under 30 min by the walk **met: 9.2 min**, or under 3 min with MFT **unproven: needs Administrator**.
+- Also fixed: `filex-bench scan --mft` removed `scan.db` before it checked availability; now it checks first. The 1M search and rank numbers were not taken: the old bug removed the 1M index before those commands ran. Search and rank are measured at 100,000 files.
 
-#### W13 — 8–14 Mar · 18 H · snapshots with a real budget
-- [ ] The 2% rule per volume with the 20 GB cap; prune oldest first, never a restore point from the last 7 days. (7 H)
-- [ ] Restore with a diff: "this is what you get back" before the click. (6 H)
-- [ ] Ledger says "no copy" when the budget is full. (2 H)
-- [ ] Wire the nightly prune job to the clock. (3 H)
-- **Gate 3 (14 Mar):** 1M files indexed · 10 clean crash restarts · four catch-up paths covered by tests · snapshot budget honest on a full disk.
+#### W13 — 8–14 Mar · 18 H · snapshots with a real budget — done
+Built early with W11–W12.
+- [x] The 2% rule per volume with the 20 GB cap; prune oldest first, never a restore point from the last 7 days. `budget_for_volume_bytes`, `default_budget`, `snapshots::prune_at`, `KEEP_RECENT_SECS`. (7 H)
+- [x] Restore with a diff: "this is what you get back" before the click. `snapshots::preview` / `RestorePreview`, `filexd restore --preview`. (6 H)
+- [x] Ledger says "no copy" when the budget is full. `snapshots::no_copy` writes a `no_copy` event. (2 H)
+- [x] Wire the nightly prune job to the clock. `clock::run_due_mut_with` runs the nightly check and prune. (3 H)
+- Check: budget, 7-day keep, `no_copy` line, restore preview and nightly prune **met (tests in `tests/w11_w13.rs`)**. A real full-disk run **not done**: the budget rule is tested with a tiny budget on a temp folder.
+- **Gate 3 (14 Mar):** 1M files indexed **met: 1,000,000 added in 553.4 s cold, 142.2 s warm; search and rank at 1M not run** · 10 clean crash restarts **met: crash test passes, 10 kills / 10 clean restarts** · four catch-up paths covered by tests **met** · snapshot budget honest on a full disk **met on the tiny-budget test; the 2% rule is built, a real full-disk run is not done** · MFT under 3 min **unproven: needs Administrator**.
 
 ### Month 4 — "Reach" (W14–W17, 15 Mar – 11 Apr)
 

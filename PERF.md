@@ -15,15 +15,15 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W3 | 2026-12-15 | — (no UI change) | — | not built | 14.9 ms p50 / 23.5 ms p95 | 29.4 s cold | 9.4 MB | roots and exclusions; fallback watcher; gate 10 of 10; p50 budget raised to 20 ms |
 | W3 | 2026-12-15 | — (no UI change) | — | not built | 13.3 ms p50 / 19.9 ms p95 | 30.2 s cold | 9.4 MB | W3 remainder: app starts fallback for roots without a journal; targeted rescan; 47 tests; gate 10 of 10 |
 | W4 | 2026-12-15 | 254 to 272 ms quiet (334 and 477 loaded, empty DB) | 58.1 to 60.0 MB ws / 68.3 to 71.3 MB private | 35.1 MB settled; 36.3 to 37.5 MB at 5 s (14.1 MB private settled) | 8.7 to 8.9 ms p50 / 14.1 to 14.2 ms p95 | 13.7 to 14.6 s cold | 9.46 MB | shell: mutex, tray, hotkey, GPU release; warm open 118 to 155 ms across probes (162 to 172 loaded); gate 10 of 10 |
-| W5 | — | — | — | — | — | — | — | |
-| W6 | — | — | — | — | — | — | — | |
-| W7 | — | — | — | — | — | — | — | |
-| W8 | — | — | — | — | — | — | — | gate 2 |
-| W9 | — | — | — | — | — | — | — | |
-| W10 | — | — | — | — | — | — | — | |
-| W11 | — | — | — | — | — | — | — | |
-| W12 | — | — | — | — | — | — | — | gate 3 |
-| W13 | — | — | — | — | — | — | — | |
+| W5 | 2026-12-16 | — (W4 probe: 254–272 ms quiet) | — (W4 probe: 58.1–60.0 MB) | — (W4 probe: 35.1 MB settled) | — (see W6) | — (see W12) | — (see W6) | pause/resume, undo for every ledger line, clock thread; W5–W12 landed as one block, so measurements sit on the weeks that own the tool or screen |
+| W6 | 2026-12-16 | — | — | — | 9.5 ms p50 / 16.7 ms p95 (500 queries, 100k files, gate under load) | 57.4 s cold / 13.4 s warm (gate under load; 17.8 s / 3.5 s on a quiet PC earlier) | 10.06 MB | search, palette, undo key; FTS5 prefix, keyset pages of 50, ranked by (score, last_seen, id); first version 367 ms p50, fixed to an index-driven query (see fact 1) |
+| W7 | 2026-12-16 | — | — | — | — | — | — | timeline: 100 pages × 200 rows over 100,000 events, p50 0.14 ms / p95 0.18 ms / max 0.23 ms, 0 duplicates; window scroll fps not measured |
+| W8 | 2026-12-16 | — | — | — | — | — | — | Projects screen and Inbox (Ctrl+Shift+Space); empty states and watcher-off banner; six screens built |
+| W9 | 2026-12-16 | — | — | — | — | — | — | Today, Wake review, Rescue; gate 2: six screens met, Wake rules tested, search p95 met; 60 fps scroll and window memory not re-measured |
+| W10 | 2026-12-16 | — | — | — | — | — | — | foreground watcher, estimated sessions, writer labels; `filex-bench rank` 2,150 ms release over 100,000 files (3,835 ms debug earlier; 100,300 rows) |
+| W11 | 2026-12-16 | — | — | — | — | — | — | four catch-up paths and long absence, nightly disk-versus-index report, crash test: 10 kills, 10 clean restarts, 0 corrupt reads, 2.8 s |
+| W12 | 2026-12-16 | — (not re-measured) | — (not re-measured) | — (not re-measured) | 9.5 ms p50 / 16.7 ms p95 | 57.4 s cold (100,000 files, gate under load); 553.4 s cold / 142.2 s warm (1,000,000 files) | 10.06 MB | gate 12 of 12; MFT fast path built but needs Administrator (error 5 here); search and scan fixes; see W5–W12 detail |
+| W13 | 2026-12-16 | — | — | — | — | — | — | built early with W11–W12: 2% snapshot budget (20 GB cap), oldest-first prune with 7-day keep, `no_copy` line, restore preview, nightly prune on the clock; tests pass; no real full-disk run |
 | W14 | — | — | — | — | — | — | — | |
 | W15 | — | — | — | — | — | — | — | |
 | W16 | — | — | — | — | — | — | — | gate 4 |
@@ -170,6 +170,40 @@ Three facts from the spike:
 2. **The price is warm open.** Reattaching the GPU session rebuilds the shared D3D11 device: 96 ms of the 126 ms reopen, with 29 ms for the window and renderer. A direct `D3D11CreateDevice` call measured 94 to 102 ms per call after warm-up (120 to 127 ms on the first call), for feature levels 11.1 down to 10.1. Device creation alone leaves almost no room in the 100 ms budget. The measured 118 to 155 ms across probes (162 to 172 ms under load) misses the 100 ms warm-open budget and the 40 ms first-frame budget. With the GPU session kept, warm open is 30 ms, but the tray cannot go below 56.5 MB. `GPUI_DISABLE_DIRECT_COMPOSITION=1` did not help: warm open measured 133 to 149 ms. Both laws cannot hold with GPUI 0.3.0 as built; W4 keeps the light tray and records the miss.
 3. **No new crate and no `run_embedded` hop.** `Application::run_embedded` never returns on Windows because its loop blocks in `GetMessageW`. A hidden Win32 window created on the GPUI main thread gets tray, hotkey and second-instance messages in GPUI's existing message loop; `AsyncApp` stored in a thread-local calls back into the app. The `gpui-hotkey` crate is not started.
 
+## W5–W13 detail — 16 December 2026
+
+Machine: this PC, Windows 11 26H2, release build (rustc 1.100.1). The 100,000
+file corpus in 300 projects; every gate number below comes from one run of
+`filex-bench gate` after `cargo build --release`.
+
+| Measure | Value | How |
+|---|---|---|
+| Tests | 84 pass (76 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
+| Gate | 12 checks, 0 failed, exit 0 | `filex-bench gate` |
+| Cold scan, 100,000 files | 57.4 s (gate, PC under load); 17.8 s on a quiet PC earlier | gate |
+| Warm scan, no change | 13.4 s (same loaded gate); 3.48 s quiet | gate |
+| Search, 500 queries | p50 9.5 ms, p95 16.7 ms, p99 23.3 ms, max 47.2 ms, 50 hits each | gate (last 12-check run, exit 0) |
+| Search, 500 queries, ranked scores | p50 4.6 ms, p95 7.9 ms | standalone after `filex-bench rank` on the same 100,000 files |
+| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 1.7 ms to ledger | gate |
+| Timeline, 100,000 events | 100 pages × 200 rows: p50 0.25 ms, p95 0.27 ms, max 0.39 ms, 0 duplicates; 0.14 / 0.18 ms quiet earlier | gate |
+| `Filex.exe` on disk | 10.06 MB (budget 12 MB) | gate |
+| Crash test | 10 kills across scan, write and checkpoint; 10 clean restarts, `PRAGMA integrity_check = ok`, 0 corrupt reads; 2.83 s | `cargo test -p filex-cli --test crash` |
+| Rank rescore, 100,000 files | 2,150 ms release, 100,300 rows (3,835 ms in a debug build earlier) | `filex-bench rank` with real scores; search stays at 4.6 / 7.9 ms after it |
+| 1,000,000 files, 20,000 projects corpus | built in 356.8 s | `filex-bench make --files 1000000 --projects 20000` |
+| 1M cold scan, empty index | 553.4 s (9.2 min), 1,000,000 added, 0 changed/moved/missing | `filex-bench scan` |
+| 1M warm scan, no change | 142.2 s (2.4 min), 0 changed | same |
+| 1M search and rank | not measured; the old `scan --mft` bug removed the 1M index before those commands ran | — |
+| MFT fast path | `filexd scan --mft` and `filex-bench scan --mft` stop with Windows error 5 (access denied: needs Administrator) | CLI and bench on this account |
+| Window, tray, warm open, cold start | not re-measured in this block; W4 probe values above stand | — |
+
+Five facts from this block:
+
+1. **Search missed, and the fix is the query shape.** W6 ordered the FTS5 match with `snippet()` over every match: 367 ms p50 and 568 ms p95, far over 20 / 50 ms. Moving the snippet to the 50 page rows in Rust gave 21.4 ms; dropping path and size from the sorter gave 15.1 ms p50 / 23.0 ms p95 in the quiet 03:10 gate run. That was still fragile on this shared PC: under other work (a Rust compile, Node servers, Windows Indexer) gates measured 25 to 33 ms p50. A covering index `files_order(id, missing, last_seen)` helped (16.4 vs 25.9 ms in a probe) but the sorter still had to visit every match. The final query drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and checks FTS5 membership per row (`f.id IN (SELECT rowid FROM files_fts WHERE MATCH ?)`): the planner materialises the matches once, walks the index in order, and stops at 50 hits. That needed a `score` column on `files`, kept in step by `rank::rescore` (one bulk `UPDATE` at the end) and filled from `rank` when an older database is opened. `files_order` is dropped. Standalone: 4.3–4.6 ms p50, 7.6–7.9 ms p95, both with all scores 0 and after a real 100,000-file rescore; the 12-check gate under load measured 9.5 ms p50 / 16.7 ms p95. A `prepare_cached` trial measured slower on this join and was reverted to a fresh prepare.
+2. **Timeline keyset pages are cheap.** One page of 200 rows over 100,000 events takes 0.18 to 0.27 ms p95 across quiet and loaded runs and repeats no row. The 60 fps scroll claim still needs a person scrolling: the app has the frame counter wired, and no interactive scroll run was done.
+3. **One million files finish inside the walk check.** The 1M corpus in 20,000 projects took 356.8 s to build. The first 1M cold scan was stopped after 16 minutes: every file was checked against all 20,000 project roots, a quadratic loop. `scan_files` now uses one root map and walks the file's parents (a few hash lookups), and the cold scan finished in 553.4 s (9.2 min) with 1,000,000 added and 0 missing; the warm scan took 142.2 s. That is inside the 30 min walk check in `ROADMAP.md`; the under-3-min MFT check is unproven on this account.
+4. **The MFT fast path is built, not proven here.** The parser, path resolution and `scan --mft` path are unit-tested on synthetic pages. The ioctl opens the volume only with read access, so on this standard account it fails cleanly with error 5 and the plain walk stays the default. `filex-bench scan --mft` also removed `scan.db` before it checked availability; fixed to check first. That old bug removed the 1M index before the 1M search and rank runs, so those two numbers are not measured at 1M.
+5. **The crash test is short and real.** A hidden `filexd crash-probe` loops a real scan, a real transaction write, or a real checkpoint, and the test kills it ten times after `ready`, then opens the database and reads every table. No corrupt read in ten runs.
+
 ## Budget changes
 
 Every change to a budget needs an entry here, with a reason.
@@ -181,4 +215,5 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-15: new budget `[watch] burst_files = 4000`. Reason: the gate now checks lost events on a copy, and the copy needs a size in the one place numbers live. 4,000 is the number ROADMAP §2.2 and DESIGN name. The bench deletes one in eight after the copy and checks those rows too. Measured: 0 lost, 0.9 ms to the ledger.
 - 2026-12-15: no number changed. The journal floor of 1M records/s held at 8.3M on a busy disk, over a full 297,649 record read.
 - 2026-12-15: `[search] p50_ms` 15 → 20. Reason: the same 100,000 file search, with no search change since W1, measured p50 8.8 ms on a quiet disk and 12.6 to 15.1 ms on a busy one. The gate failed once at 15.08 ms and passed at 14.9 ms. The old number guarded a quiet-run measurement, not the machine a user has. p95 stays at 50 ms.
+- 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.
