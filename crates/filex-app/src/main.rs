@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use filex_core::{
-    db, foreground, inbox, index, palette, points, projects, rescue, sessions, timeline, today,
-    undo, wake, watch,
+    collections, db, duplicates, foreground, inbox, index, palette, points, projects, rescue,
+    sessions, timeline, today, undo, wake, watch,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FontWeight, GraphicalEnvironment, Keystroke,
@@ -385,6 +385,15 @@ struct Filex {
     about_open: bool,
     open_ms: u128,
     about_mb: f64,
+
+    // W15: Collections and Duplicates overlays.
+    collections_open: bool,
+    collections_rows: Vec<(String, String)>,
+    collections_error: Option<SharedString>,
+    duplicates_open: bool,
+    duplicate_groups: Vec<duplicates::DuplicateGroup>,
+    duplicate_totals: (usize, usize),
+    duplicate_error: Option<SharedString>,
 }
 
 fn db_path() -> std::path::PathBuf {
@@ -1435,6 +1444,63 @@ impl Filex {
 
     fn run_action(&mut self, key: &str, cx: &mut Context<Self>) {
         match key {
+            "action:collections" => {
+                self.palette = None;
+                match self.with_conn(|conn| collections::list(conn)) {
+                    Some(Ok(list)) => {
+                        self.collections_rows = list
+                            .into_iter()
+                            .map(|c| (c.name, c.query))
+                            .collect();
+                        self.collections_error = None;
+                    }
+                    Some(Err(err)) => {
+                        self.collections_rows = Vec::new();
+                        self.collections_error = Some(SharedString::from(format!(
+                            "Could not read collections: {err}"
+                        )));
+                    }
+                    None => {
+                        self.collections_rows = Vec::new();
+                        self.collections_error = Some(SharedString::from(
+                            "Could not read collections: no database connection.",
+                        ));
+                    }
+                }
+                self.collections_open = true;
+                cx.notify();
+            }
+            "action:duplicates" => {
+                self.palette = None;
+                let loaded = self.with_conn(|conn| {
+                    let totals = duplicates::totals(conn)?;
+                    let groups = duplicates::groups(conn, 50)?;
+                    Ok::<_, anyhow::Error>((groups, totals))
+                });
+                match loaded {
+                    Some(Ok((groups, totals))) => {
+                        self.duplicate_groups = groups;
+                        self.duplicate_totals = totals;
+                        self.duplicate_error = None;
+                    }
+                    Some(Err(err)) => {
+                        self.duplicate_groups = Vec::new();
+                        self.duplicate_totals = (0, 0);
+                        self.duplicate_error = Some(SharedString::from(format!(
+                            "Could not read duplicates: {err}"
+                        )));
+                    }
+                    None => {
+                        self.duplicate_groups = Vec::new();
+                        self.duplicate_totals = (0, 0);
+                        self.duplicate_error = Some(SharedString::from(
+                            "Could not read duplicates: no database connection.",
+                        ));
+                    }
+                }
+                self.duplicates_open = true;
+                cx.notify();
+            }
             "action:keys" => {
                 self.palette = None;
                 self.keys_open = true;
@@ -1609,10 +1675,16 @@ impl Filex {
         let shift = ks.modifiers.shift;
         let alt = ks.modifiers.alt;
 
-        if self.keys_open || self.about_open {
+        if self.keys_open
+            || self.about_open
+            || self.collections_open
+            || self.duplicates_open
+        {
             if key == "escape" || key == "?" || ks.key_char.as_deref() == Some("?") {
                 self.keys_open = false;
                 self.about_open = false;
+                self.collections_open = false;
+                self.duplicates_open = false;
                 cx.notify();
             }
             return;
@@ -3339,6 +3411,215 @@ impl Filex {
             .child(panel)
     }
 
+    fn render_collections(&self) -> impl IntoElement {
+        let body: Vec<AnyElement> = if let Some(err) = &self.collections_error {
+            vec![div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_color(rgb(ORANGE))
+                .child(err.clone())
+                .into_any_element()]
+        } else if self.collections_rows.is_empty() {
+            vec![div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("No collections yet. Add one with: filexd collections add <name> <query>")
+                .into_any_element()]
+        } else {
+            self.collections_rows
+                .iter()
+                .map(|(name, query)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .child(
+                            div()
+                                .w(px(130.0))
+                                .text_sm()
+                                .text_color(rgb(ORANGE))
+                                .child(name.clone()),
+                        )
+                        .child(div().text_xs().text_color(rgb(0xd8d8e2)).child(query.clone()))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(560.0))
+            .max_h(px(480.0))
+            .mt(px(90.0))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(0x2c2c36))
+            .rounded_md()
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(FG))
+                    .child(format!("Collections ({})", self.collections_rows.len())),
+            )
+            .child(
+                div()
+                    .id("collections-list")
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(body),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(0x6a6a78))
+                    .child("Live searches. The set follows the files on disk. Press Escape to close."),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .bg(rgba(0x000000b8))
+            .child(panel)
+    }
+
+    fn render_duplicates(&self) -> impl IntoElement {
+        let (group_total, file_total) = self.duplicate_totals;
+        let mut body: Vec<AnyElement> = Vec::new();
+        if let Some(err) = &self.duplicate_error {
+            body.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .text_color(rgb(ORANGE))
+                    .child(err.clone())
+                    .into_any_element(),
+            );
+        } else if self.duplicate_groups.is_empty() {
+            body.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child("No duplicate files. Files with the same bytes show here.")
+                    .into_any_element(),
+            );
+        }
+        for group in &self.duplicate_groups {
+            let short = &group.hash[..group.hash.len().min(12)];
+            let head = format!(
+                "{} files  ·  {} bytes  ·  hash {}...",
+                group.total,
+                group.size,
+                short
+            );
+            body.push(
+                div()
+                    .px_4()
+                    .pt_3()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(ORANGE))
+                    .child(head)
+                    .into_any_element(),
+            );
+            for file in group.files.iter().take(8) {
+                body.push(
+                    div()
+                        .px_6()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(0xd8d8e2))
+                        .child(file.path.clone())
+                        .into_any_element(),
+                );
+            }
+            if group.total > 8 {
+                body.push(
+                    div()
+                        .px_6()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(format!("and {} more files", group.total - 8))
+                        .into_any_element(),
+                );
+            }
+        }
+        let footer = if group_total > self.duplicate_groups.len() {
+            format!(
+                "Showing {} of {} groups ({} files). Nothing is merged or deleted. Press Escape to close.",
+                self.duplicate_groups.len(),
+                group_total,
+                file_total
+            )
+        } else {
+            format!(
+                "{} files in {} groups. Nothing is merged or deleted. Press Escape to close.",
+                file_total, group_total
+            )
+        };
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(620.0))
+            .max_h(px(520.0))
+            .mt(px(80.0))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(0x2c2c36))
+            .rounded_md()
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(FG))
+                    .child(format!("Duplicates ({group_total} groups)")),
+            )
+            .child(
+                div()
+                    .id("duplicates-list")
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(body),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(0x6a6a78))
+                    .child(footer),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .bg(rgba(0x000000b8))
+            .child(panel)
+    }
+
     fn render_about(&self) -> impl IntoElement {
         let text = format!(
             "Filex {}\nThis window uses {:.1} MB.\nOpened in {} ms.\nNo account, no network, no telemetry.",
@@ -3659,6 +3940,12 @@ impl Render for Filex {
         if self.keys_open {
             root = root.child(self.render_keys());
         }
+        if self.collections_open {
+            root = root.child(self.render_collections());
+        }
+        if self.duplicates_open {
+            root = root.child(self.render_duplicates());
+        }
         if self.about_open {
             root = root.child(self.render_about());
         }
@@ -3844,6 +4131,13 @@ fn open_window(
                 about_open: false,
                 open_ms: 0,
                 about_mb: 0.0,
+                collections_open: false,
+                collections_rows: Vec::new(),
+                collections_error: None,
+                duplicates_open: false,
+                duplicate_groups: Vec::new(),
+                duplicate_totals: (0, 0),
+                duplicate_error: None,
             });
             view.update(cx, |this, cx| {
                 if initial == Screen::Resume {

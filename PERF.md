@@ -207,28 +207,29 @@ Five facts from this block:
 ## W14–W24 detail — 16 December 2026
 
 Machine: this PC, Windows 11 26H2, release build. The 100,000-file corpus in
-300 projects. One gate run after the W14–W24 changes.
+300 projects. Latest gate run after the polish changes (W14–W24 plus audit fixes).
 
 | Measure | Value | How |
 |---|---|---|
-| Tests | 93 pass (85 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
+| Tests | 94 pass (86 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
 | Gate | 12 checks, 0 failed, exit 0 | `filex-bench gate` |
-| Cold scan, 100,000 files | 45.7 s (PC under load); 59.5 s in the gate before the audit fixes | gate |
-| Warm scan, no change | 11.9 s | gate |
-| Search, 500 queries | p50 9.7 ms, p95 18.7 ms, p99 22.0 ms, max 39.9 ms, 50 hits each (gate before audit fixes: 10.2 / 19.4 ms) | gate |
-| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 2.3 ms to ledger | gate |
-| Timeline, 100,000 events | p50 0.14 ms, p95 0.16 ms, max 0.25 ms, 0 duplicates | gate |
-| `Filex.exe` on disk | 10.13 MB (budget 12 MB) | gate |
-| 30-query set | 30 of 30 sensible first results, p95 5.11 ms | `filex-bench queries` |
+| Cold scan, 100,000 files | 80.6 s (PC under load); earlier loaded gates 51.6 s, 45.7 s, 59.5 s, 167 s | gate |
+| Warm scan, no change | 9.4 s (earlier loaded gates 11.9 s, 14.3 s) | gate |
+| Search, 500 queries | p50 8.3 ms, p95 17.1 ms, p99 22.2 ms, max 40.4 ms, 50 hits each. Standalone after the polish changes: 4.64 / 8.08 ms and 4.66 / 8.19 ms. Earlier gates: 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms | gate + `filex-bench search` |
+| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 0.8 ms to ledger | gate |
+| Timeline, 100,000 events | p50 0.26 ms, p95 0.81 ms, max 2.46 ms, 0 duplicates (earlier gates 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
+| `Filex.exe` on disk | 10.19 MB (budget 12 MB) | gate |
+| 30-query set | 30 of 30 sensible first results, p95 4.90 ms | `filex-bench queries` |
 | CLI smoke | setup, scan, search with why line, collections add/show, duplicates (1 group, 2 files), crash-note, export/import, today apps band, update manifest check (hash matches, no trusted signature), apps | temp folder, release `filexd.exe` |
 
 Facts from this block:
 
-1. **Search still holds after the why line.** Adding "why this is here" first cost three queries per hit (search p50 21.4 ms in a loaded gate). `rank::explain_many` now reads all 50 hits in one query; the next gate measured 10.2 ms p50 / 19.4 ms p95, and the final gate after the audit fixes measured 9.7 / 18.7 ms. Machine load also changed across runs (scan cold 167 s → 59.5 s → 45.7 s), so the drop is the fix plus a quieter PC.
+1. **Search still holds after the why line.** Adding "why this is here" first cost three queries per hit (search p50 21.4 ms in a loaded gate). One query per page then read the why-line inputs, and the polish change now reads path, project, snippet body and why-line inputs for all 50 hits in one query: two queries per page instead of 101. Latest gate p50 8.3 ms / p95 17.1 ms (earlier gate 8.6 / 25.9 ms); two standalone runs gave 4.64 / 8.08 and 4.66 / 8.19 ms, about the same as 4.6 / 7.9 ms before, so the index walk now holds the time. Machine load also changed across runs (scan cold 167 s → 59.5 s → 45.7 s → 51.6 s → 80.6 s).
 2. **The 30-query set is synthetic.** `bench/queries.json` holds 30 single-word queries over the bench corpus; all 30 return a first hit that shows the expected word. Real user queries and Rank tuning are not done, so this is not Gate 5's real-query proof.
-3. **No new process or crate.** Apps, collections, duplicates, crash note, update check and backup are tables, queries and local files. The binary grew from 10.06 to 10.13 MB (budget 12 MB).
-4. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
-5. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
+3. **No new process or crate.** Apps, collections, duplicates, crash note, update check and backup are tables, queries and local files. The binary grew from 10.06 to 10.19 MB (budget 12 MB).
+4. **Fewer scans in the background.** The foreground title match now asks the FTS5 index for path tokens that start with a title word instead of `LIKE` over every path, so a tick does not read 100,000 paths. Duplicate groups use the `files_hash` index and one query for all groups on the page. Neither change was timed on its own; both remove a full scan from a path that runs on a timer or on a view open.
+5. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
+6. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
 
 ## Budget changes
 
@@ -242,5 +243,6 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-15: no number changed. The journal floor of 1M records/s held at 8.3M on a busy disk, over a full 297,649 record read.
 - 2026-12-15: `[search] p50_ms` 15 → 20. Reason: the same 100,000 file search, with no search change since W1, measured p50 8.8 ms on a quiet disk and 12.6 to 15.1 ms on a busy one. The gate failed once at 15.08 ms and passed at 14.9 ms. The old number guarded a quiet-run measurement, not the machine a user has. p95 stays at 50 ms.
 - 2026-12-16: no number changed in W14–W24. Final gate after the audit fixes: 12 checks, 0 failed (search p50 9.7 ms / p95 18.7 ms; timeline p95 0.16 ms; binary 10.13 MB; scan cold 45.7 s under load). The 30-query synthetic set: 30 of 30, p95 5.11 ms. No budget number changed.
+- 2026-12-16: no number changed in the polish pass. Latest gate after the audit fixes: 12 checks, 0 failed (search p50 8.3 ms / p95 17.1 ms; timeline p95 0.81 ms; binary 10.19 MB; scan cold 80.6 s under load). The 30-query synthetic set: 30 of 30, p95 4.90 ms. No budget number changed.
 - 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.

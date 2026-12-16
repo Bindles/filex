@@ -13,7 +13,14 @@ fn insert_file(conn: &Connection, path: &str, project_id: Option<i64>, last_seen
         params![path, path, last_seen, project_id],
     )
     .unwrap();
-    conn.last_insert_rowid()
+    let id = conn.last_insert_rowid();
+    // Real scans always fill the text index; tests that match titles must too.
+    conn.execute(
+        "INSERT INTO files_fts(rowid, path, body) VALUES (?1, ?2, '')",
+        params![id, path],
+    )
+    .unwrap();
+    id
 }
 
 fn insert_event(
@@ -255,6 +262,23 @@ fn foreground_matches_the_longest_stem_and_keeps_opens_rare() {
         .unwrap()
         .expect("notes.md is in the title");
     assert_eq!(short.0, notes);
+
+    // While the full-text table is refilling after a migration, the path scan
+    // still finds the file named in a title.
+    let old = db::open_memory().unwrap();
+    let old_id = {
+        old.execute(
+            "INSERT INTO files(fid, path, size, mtime, first_seen, last_seen)\n             VALUES ('C:/w/old.md', 'C:/w/old.md', 1, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        old.last_insert_rowid()
+    };
+    db::set_meta(&old, "fts_dirty", "1").unwrap();
+    let fallback = foreground::match_title(&old, "old.md - Notepad")
+        .unwrap()
+        .expect("path scan finds the file while the text table is dirty");
+    assert_eq!(fallback.0, old_id);
     assert!(foreground::match_title(&conn, "untitled - Notepad")
         .unwrap()
         .is_none());

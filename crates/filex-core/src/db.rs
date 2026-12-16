@@ -197,6 +197,7 @@ fn search_index(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS files_ranked
              ON files(missing, score DESC, last_seen DESC, id DESC);
+         CREATE INDEX IF NOT EXISTS files_hash ON files(hash) WHERE hash IS NOT NULL;
          DROP INDEX IF EXISTS files_order;",
     )?;
     Ok(())

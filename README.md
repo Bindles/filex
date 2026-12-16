@@ -23,7 +23,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table is the tr
 | CLI `filexd` (37 commands) | works: scan, check, journal, catchup, watch, roots, exclude, setup, projects, apps, collections, duplicates, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, crash-note, update, export, import, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
 | GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); 199 ms cold start (W4 probe) |
 | Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets, a "why this is here" line on each result |
-| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.27 ms p95 over 100,000 events |
+| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.81 ms p95 over 100,000 events |
 | Pause and Resume | works: tray items, `Ctrl+Shift+P` / `Ctrl+Shift+R`, a resume point (project, open files, one line), the Resume screen |
 | Undo | works: Undo control and `Ctrl+Z` for every ledger line; a delete comes back from the Recycle Bin first, then a saved copy, else a `no copy` line |
 | Inbox | works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once; shown on Today and the project card |
@@ -38,7 +38,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table is the tr
 | Crash safety | works: 10 forced kills during scan, write and checkpoint, 10 clean restarts, 0 corrupt reads |
 | MFT fast path | built behind `filexd scan --mft` and `filex-bench scan --mft`; needs Administrator rights, so it fails cleanly with error 5 on a standard account |
 | Apps (W14) | works: foreground watcher records programs, last run and run count; `filexd apps [--unused]`; Today shows an Apps band; an app unused for 30 days becomes a Wake card |
-| Collections and duplicates (W15) | works in core and CLI: `filexd collections add\|show\|remove` (live search, never a copy), `filexd duplicates [n]` (same content hash, never merged); no app view for duplicates yet |
+| Collections and duplicates (W15) | works in core, CLI and app: `filexd collections add\|show\|remove` (live search, never a copy), `filexd duplicates [n]` (same content hash, never merged); palette actions Collections and Duplicates open lists in the app (duplicates show 50 groups with 8 paths each and totals in the footer) |
 | First-run flow (W16) | works: Welcome panel in Today when no folder is watched (Choose a folder, the promise, default exclusions); `filexd setup <folder>`; installer sources in `installer/` (MSI not built or signed here) |
 | Crash note and update check (W17) | works: local `crash-note.txt` with a Copy button in the app and `filexd crash-note`; `filexd update --manifest <file> --payload <file>` checks SHA-256 and Authenticode, off by default, no network code |
 | Why this is here, writer confidence (W18, W20) | works: `rank::explain` line in search results; project view shows majority writer and confidence (process 1.0, content signature 0.7, unknown 0.3) |
@@ -52,15 +52,15 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. This tabl
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 45.7 s cold / 11.9 s warm in the final gate while other work loaded the PC |
+| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 80.6 s cold / 9.4 s warm in the latest gate while other work loaded the PC |
 | Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing |
-| Search p50 / p95, 100,000 files | 9.7 ms / 18.7 ms in the final gate under load; 4.6 ms / 7.9 ms standalone with ranked scores (budget 20 / 50 ms) |
-| Timeline page, 100,000 events | 0.14 ms p50, 0.16 ms p95 for 200 rows in the final gate (budget 8 ms) |
+| Search p50 / p95, 100,000 files | 8.3 ms / 17.1 ms in the latest gate under load; 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
+| Timeline page, 100,000 events | 0.26 ms p50, 0.81 ms p95 for 200 rows in the latest gate (earlier gates 0.14 / 0.16 ms; budget 8 ms) |
 | Rank rescore, 100,000 files | 2.15 s, 100,300 rows |
 | Change on disk to ledger line | 1.7 ms in the final gate; 0.6 to 2.0 ms across runs |
 | Change journal read | 28.5M records/s |
-| Tests | 93 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 5.11 ms |
-| App on disk | 10.13 MB |
+| Tests | 94 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 4.90 ms |
+| App on disk | 10.19 MB |
 | Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W24) |
 | Tray memory | 35 to 38 MB working set (14 MB private settled; W4 probe) |
 | Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |

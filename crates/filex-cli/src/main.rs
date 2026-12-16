@@ -614,7 +614,7 @@ fn main() -> Result<()> {
             println!("{group_count} duplicate groups, {file_count} files; shown, never merged");
             for group in duplicates::groups(&conn, limit)? {
                 let short = &group.hash[..group.hash.len().min(12)];
-                println!("{} bytes, {} copies, hash {}...", group.size, group.files.len(), short);
+                println!("{} bytes, {} copies, hash {}...", group.size, group.total, short);
                 for file in group.files {
                     println!("  {}", file.path);
                 }

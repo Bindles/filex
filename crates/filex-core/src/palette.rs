@@ -54,6 +54,8 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("Resume last", "action:resume"),
     ("Undo last", "action:undo"),
     ("Add watched folder", "action:add-root"),
+    ("Collections", "action:collections"),
+    ("Duplicates", "action:duplicates"),
     ("Keys", "action:keys"),
     ("About speed", "action:about"),
     ("Quit", "action:quit"),

@@ -128,6 +128,39 @@ fn duplicates_group_by_hash_and_never_merge() {
 }
 
 #[test]
+fn duplicate_groups_keep_50_recent_files_each_and_report_totals() {
+    let conn = db::open_memory().unwrap();
+    let ts = 2_000_000_000i64;
+    for n in 0..60 {
+        conn.execute(
+            "INSERT INTO files(fid, path, size, mtime, hash, first_seen, last_seen)
+             VALUES (?1, ?2, 10, 0, 'same', 0, ?3)",
+            params![format!("C:/p/dup{n}.txt"), format!("C:/p/dup{n}.txt"), ts - n],
+        )
+        .unwrap();
+    }
+    for (path, hash, size) in [
+        ("C:/p/other1.txt", "other", 20i64),
+        ("C:/p/other2.txt", "other", 20),
+        ("C:/p/only.txt", "single", 5),
+    ] {
+        conn.execute(
+            "INSERT INTO files(fid, path, size, mtime, hash, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, 0, ?4, 0, ?5)",
+            params![path, path, size, hash, ts],
+        )
+        .unwrap();
+    }
+    assert_eq!(duplicates::totals(&conn).unwrap(), (2, 62));
+    let groups = duplicates::groups(&conn, 10).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].hash, "other", "the largest files come first");
+    assert_eq!(groups[1].files.len(), 50, "each group shows at most 50 files");
+    assert_eq!(groups[1].total, 60, "the group keeps the true file count");
+    assert_eq!(groups[1].files[0].last_seen, ts, "the newest file is first");
+}
+
+#[test]
 fn crash_note_is_local_and_can_be_cleared() {
     let dir = tempfile::tempdir().unwrap();
     assert!(crash::read(dir.path()).is_none());

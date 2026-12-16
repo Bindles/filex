@@ -142,17 +142,6 @@ fn tokens(title: &str) -> Vec<String> {
     list
 }
 
-fn like_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c == '\\' || c == '%' || c == '_' {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// The live file named in a window title: the longest file stem that appears
 /// in the title (three characters or more, not all digits).
 pub fn match_title(conn: &Connection, title: &str) -> Result<Option<(i64, String, Option<i64>)>> {
@@ -162,25 +151,33 @@ pub fn match_title(conn: &Connection, title: &str) -> Result<Option<(i64, String
         return Ok(None);
     }
 
-    // Only files whose path holds one of the title's words can match, so the
-    // query does not load every path in a 100,000 row index.
-    let mut sql = String::from(
-        "SELECT f.id, f.path, f.project_id FROM files f WHERE f.missing = 0 AND (",
-    );
-    for n in 0..words.len() {
-        if n > 0 {
-            sql.push_str(" OR ");
-        }
-        sql.push_str(&format!("lower(f.path) LIKE ?{} ESCAPE '\\'", n + 1));
+    // After the one-time search table migration the full-text rows come back
+    // only on the next full scan. Until then, use the older path scan.
+    if crate::db::get_meta(conn, "fts_dirty")?.as_deref() == Some("1") {
+        return match_title_like(conn, &title_lower, &words);
     }
-    sql.push_str(") LIMIT 500");
 
-    let patterns: Vec<String> = words
+    // Only files whose path holds a title word can match. The full-text
+    // index finds those path tokens by prefix, so the query does not read
+    // every path in a 100,000 row index on each foreground tick. Words are
+    // split on '_' because the index tokenizer splits there too.
+    let terms: Vec<String> = words
         .iter()
-        .map(|word| format!("%{}%", like_escape(word)))
+        .flat_map(|word| word.split('_'))
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("\"{part}\"*"))
         .collect();
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(patterns.iter()), |row| {
+    if terms.is_empty() {
+        return Ok(None);
+    }
+    let match_query = terms.join(" OR ");
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.path, f.project_id FROM files_fts
+         JOIN files f ON f.id = files_fts.rowid
+         WHERE files_fts MATCH ?1 AND f.missing = 0
+         LIMIT 500",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![match_query], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -211,6 +208,67 @@ pub fn match_title(conn: &Connection, title: &str) -> Result<Option<(i64, String
         }
     }
     Ok(best.map(|(_, id, path, project_id)| (id, path, project_id)))
+}
+
+/// The path-scan title match, used while the full-text table is refilling.
+fn match_title_like(
+    conn: &Connection,
+    title_lower: &str,
+    words: &[String],
+) -> Result<Option<(i64, String, Option<i64>)>> {
+    let mut sql = String::from(
+        "SELECT f.id, f.path, f.project_id FROM files f WHERE f.missing = 0 AND (",
+    );
+    for n in 0..words.len() {
+        if n > 0 {
+            sql.push_str(" OR ");
+        }
+        sql.push_str(&format!("lower(f.path) LIKE ?{} ESCAPE '\\'", n + 1));
+    }
+    sql.push_str(") LIMIT 500");
+    let patterns: Vec<String> = words.iter().map(|word| format!("%{}%", like_escape(word))).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(patterns.iter()), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+        ))
+    })?;
+    let mut best: Option<(usize, i64, String, Option<i64>)> = None;
+    for row in rows {
+        let (id, path, project_id) = row?;
+        let Some(stem) = Path::new(&path).file_stem() else {
+            continue;
+        };
+        let stem = stem.to_string_lossy().to_lowercase();
+        let len = stem.chars().count();
+        if len < 3 || stem.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if !title_lower.contains(&stem) {
+            continue;
+        }
+        let better = match &best {
+            Some((best_len, best_id, _, _)) => len > *best_len || (len == *best_len && id > *best_id),
+            None => true,
+        };
+        if better {
+            best = Some((len, id, path, project_id));
+        }
+    }
+    Ok(best.map(|(_, id, path, project_id)| (id, path, project_id)))
+}
+
+fn like_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\\' || c == '%' || c == '_' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Records an open for a process and title. Keeps the last write in `meta`

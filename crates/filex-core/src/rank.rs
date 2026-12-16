@@ -1,7 +1,6 @@
 //! Rank: one number from 0 to 1 decides order. The person never sees it.
 
 use anyhow::Result;
-use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 
@@ -130,7 +129,7 @@ pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
     Ok(written)
 }
 
-fn explain_parts(
+pub(crate) fn explain_parts(
     pinned: i64,
     last_seen: i64,
     project: Option<String>,
@@ -190,47 +189,6 @@ pub fn explain(conn: &Connection, file_id: i64, ts: i64) -> Result<String> {
         |r| r.get(0),
     )?;
     Ok(explain_parts(pinned, last_seen, project, opens, last_change, ts))
-}
-
-/// The same why lines for one page of hits in a single query. Search calls
-/// this once per page instead of three queries per hit.
-pub fn explain_many(conn: &Connection, ids: &[i64], ts: i64) -> Result<HashMap<i64, String>> {
-    let mut out = HashMap::new();
-    if ids.is_empty() {
-        return Ok(out);
-    }
-    let since_30 = ts - 30 * DAY;
-    let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!(
-        "SELECT f.id, f.pinned, f.last_seen, p.name,
-                (SELECT COUNT(*) FROM events e
-                 WHERE e.file_id = f.id AND e.kind = 'open' AND e.ts >= ?1),
-                (SELECT MAX(e.ts) FROM events e
-                 WHERE e.file_id = f.id AND e.kind = 'write')
-         FROM files f LEFT JOIN projects p ON p.id = f.project_id
-         WHERE f.id IN ({marks})"
-    );
-    let mut values: Vec<Value> = vec![Value::Integer(since_30)];
-    values.extend(ids.iter().map(|id| Value::Integer(*id)));
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, Option<i64>>(5)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, pinned, last_seen, project, opens, last_change) = row?;
-        out.insert(
-            id,
-            explain_parts(pinned, last_seen, project, opens, last_change, ts),
-        );
-    }
-    Ok(out)
 }
 
 /// The Continue list: projects, highest first.

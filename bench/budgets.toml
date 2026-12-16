@@ -33,7 +33,7 @@ warm_open_to_first_frame_ms = 40
 # W6/W12 2026-12-16: keyset pages of 50 ordered by (score, last_seen, id). The final
 # query drives files_ranked(missing, score DESC, last_seen DESC, id DESC) and checks
 # FTS5 membership per row; files.score is kept by rank::rescore.
-# Final gate (PC under load): p50 9.7 ms, p95 18.7 ms (W5-W13 gate: 9.5 / 16.7 ms). Standalone after a real rescore:
+# Latest gate (PC under load): p50 8.3 ms, p95 17.1 ms (earlier gates: 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
 # p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
 p50_ms = 20
 p95_ms = 50
@@ -43,7 +43,7 @@ hits_per_query = 40
 
 [timeline]
 # one page of rows, 100,000 events. Measured 2026-12-16 (W7, gate): 100 pages of 200 rows,
-# p50 0.14 to 0.25 ms, p95 0.17 to 0.27 ms, 0 duplicates across quiet and loaded runs.
+# p50 0.14 to 0.26 ms, p95 0.16 to 0.81 ms, 0 duplicates across quiet and loaded runs.
 page_ms = 8
 # Scroll frames with a person scrolling: not measured yet; the app has the frame counter wired.
 scroll_fps = 60

@@ -3,6 +3,7 @@
 use anyhow::Result;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 
 /// Markers around the matched words in a snippet.
 pub const SNIPPET_OPEN: &str = "<mark>";
@@ -113,56 +114,38 @@ pub fn search_page(
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut hits = Vec::with_capacity(order.len());
-    {
-        let mut detail = conn.prepare(
-            "SELECT f.path, f.size, p.name FROM files f
-             LEFT JOIN projects p ON p.id = f.project_id WHERE f.id = ?1",
-        )?;
-        for (id, score, last_seen) in order {
-            let row = detail.query_row(params![id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            });
-            let Ok((path, size, project)) = row else {
-                continue;
-            };
-            hits.push(Hit {
-                id,
-                path,
-                size,
-                score,
-                project,
-                last_seen,
-                snippet: String::new(),
-                why: String::new(),
-            });
-        }
-    }
-
-    // The snippet is built only for the rows on this page, from the stored
-    // text of those rows. Building it in the ordered query would run it over
-    // every matching row, and an FTS snippet lookup per hit would scan the
-    // whole match list again. One rowid read per hit costs nothing.
-    if !hits.is_empty() {
+    if !order.is_empty() {
+        let now = crate::db::now();
+        let since_30 = now - 30 * 86_400;
         let tokens: Vec<String> = text
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|t| !t.is_empty())
             .map(|t| t.to_lowercase())
             .collect();
-        let mut body = conn.prepare("SELECT body FROM files_fts WHERE rowid = ?1")?;
-        let now = crate::db::now();
-        let ids: Vec<i64> = hits.iter().map(|hit| hit.id).collect();
-        let whys = crate::rank::explain_many(conn, &ids, now).unwrap_or_default();
-        for hit in &mut hits {
-            let text: Option<String> = body
-                .query_row(params![hit.id], |r| r.get::<_, Option<String>>(0))
-                .ok()
-                .flatten();
-            hit.snippet = make_snippet(text.as_deref().unwrap_or(""), &hit.path, &tokens);
-            hit.why = whys.get(&hit.id).cloned().unwrap_or_default();
+        let mut details = page_details(conn, &order, since_30)?;
+        for (id, score, _) in order {
+            let Some(row) = details.remove(&id) else {
+                continue;
+            };
+            let why = crate::rank::explain_parts(
+                row.pinned,
+                row.last_seen,
+                row.project.clone(),
+                row.opens,
+                row.last_change,
+                now,
+            );
+            let snippet = make_snippet(row.body.as_deref().unwrap_or(""), &row.path, &tokens);
+            hits.push(Hit {
+                id,
+                path: row.path,
+                size: row.size,
+                score,
+                project: row.project,
+                last_seen: row.last_seen,
+                snippet,
+                why,
+            });
         }
     }
 
@@ -177,6 +160,63 @@ pub fn search_page(
     };
 
     Ok(SearchPage { hits, next })
+}
+
+/// The fields search needs for one page of hits, read in one query.
+struct PageRow {
+    path: String,
+    size: i64,
+    project: Option<String>,
+    pinned: i64,
+    last_seen: i64,
+    body: Option<String>,
+    opens: i64,
+    last_change: Option<i64>,
+}
+
+/// Read path, project, body and why-line inputs for all hits on one page.
+/// Search runs this one query per page; before it, search ran one detail
+/// query and one body query per hit, and one why query per page.
+fn page_details(
+    conn: &Connection,
+    order: &[(i64, f64, i64)],
+    since_30: i64,
+) -> Result<HashMap<i64, PageRow>> {
+    let marks = vec!["?"; order.len()].join(",");
+    let sql = format!(
+        "SELECT f.id, f.path, f.size, p.name, f.pinned, f.last_seen,
+                (SELECT body FROM files_fts WHERE rowid = f.id),
+                (SELECT COUNT(*) FROM events e
+                 WHERE e.file_id = f.id AND e.kind = 'open' AND e.ts >= ?1),
+                (SELECT MAX(e.ts) FROM events e
+                 WHERE e.file_id = f.id AND e.kind = 'write')
+         FROM files f LEFT JOIN projects p ON p.id = f.project_id
+         WHERE f.id IN ({marks})"
+    );
+    let mut values: Vec<Value> = vec![Value::Integer(since_30)];
+    values.extend(order.iter().map(|(id, _, _)| Value::Integer(*id)));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            PageRow {
+                path: r.get(1)?,
+                size: r.get(2)?,
+                project: r.get(3)?,
+                pinned: r.get(4)?,
+                last_seen: r.get(5)?,
+                body: r.get(6)?,
+                opens: r.get(7)?,
+                last_change: r.get(8)?,
+            },
+        ))
+    })?;
+    let mut out = HashMap::with_capacity(order.len());
+    for row in rows {
+        let (id, row) = row?;
+        out.insert(id, row);
+    }
+    Ok(out)
 }
 
 /// Search inside text and in the path. Order comes from Rank, not from the path.
