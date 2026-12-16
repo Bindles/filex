@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Markers around the matched words in a snippet.
 pub const SNIPPET_OPEN: &str = "<mark>";
@@ -36,18 +36,309 @@ pub struct SearchPage {
     pub next: Option<SearchCursor>,
 }
 
-/// Turns plain words into a safe FTS5 query: every word, prefix match, any word.
-fn fts_query(text: &str) -> Option<String> {
-    let tokens: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+/// Splits plain words into lowercase search tokens: the same split for the
+/// FTS5 query and for the fast ASCII walk.
+fn query_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{}\"*", t.to_lowercase()))
-        .collect();
-    if tokens.is_empty() {
-        None
-    } else {
-        Some(tokens.join(" OR "))
+        .map(|t| t.to_lowercase())
+        .collect()
+}
+
+/// Turns tokens into a safe FTS5 query: every word, prefix match, any word.
+fn fts_query(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|t| format!("\"{}\"*", t))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// How many ranked files one walk reads per batch, and how far it reads before
+/// it hands the query to the match-list path. A dense word stops at 50 hits far
+/// below the cap; a rare word has few FTS matches and takes the match-list path.
+const WALK_BATCH: i64 = 256;
+const WALK_CAP: usize = 2048;
+/// Match sets up to this size are sorted directly: FTS5 gives their rowids and
+/// a primary-key join sorts at most 8,192 rows. Larger sets use the walk, or
+/// the exact FTS5 query when the walk is not allowed (non-ASCII/underscore).
+const MATCH_LIMIT: usize = 8192;
+
+/// Shared order and keyset clause for the ranked paths. The `?` placeholders in
+/// `AFTER_ROW` bind score twice, last_seen twice and id once.
+const RANK_ORDER: &str = "ORDER BY f.score DESC, f.last_seen DESC, f.id DESC";
+const AFTER_ROW: &str =
+    "AND (f.score < ? OR (f.score = ? AND (f.last_seen < ? OR (f.last_seen = ? AND f.id < ?))))";
+
+fn ranked_values(query: Option<&str>, after: Option<&SearchCursor>, limit: i64) -> Vec<Value> {
+    let mut values = Vec::new();
+    if let Some(query) = query {
+        values.push(Value::Text(query.to_string()));
     }
+    if let Some(cursor) = after {
+        values.push(Value::Real(cursor.score));
+        values.push(Value::Real(cursor.score));
+        values.push(Value::Integer(cursor.last_seen));
+        values.push(Value::Integer(cursor.last_seen));
+        values.push(Value::Integer(cursor.id));
+    }
+    values.push(Value::Integer(limit));
+    values
+}
+
+/// True when `text` has a token that starts with any ASCII query token. None
+/// when `text` has a non-ASCII byte: unicode61 folds case and removes
+/// diacritics, so the caller asks FTS5 through `probe_matches` instead.
+fn ascii_token_prefix(text: &str, tokens: &[String]) -> Option<bool> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        let word = &bytes[start..i];
+        for token in tokens {
+            let t = token.as_bytes();
+            if word.len() >= t.len() && word[..t.len()].eq_ignore_ascii_case(t) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// Whether one ASCII row matches the query tokens. None means FTS5 must decide.
+/// A file with no FTS row has no text and cannot match.
+fn row_matches(path: Option<&str>, body: Option<&str>, tokens: &[String]) -> Option<bool> {
+    for text in [path, body].into_iter().flatten() {
+        match ascii_token_prefix(text, tokens) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => return None,
+        }
+    }
+    Some(false)
+}
+
+/// Ask SQLite's own FTS5 tokenizer about rows that hold non-ASCII text: put
+/// just those rows into a small temporary FTS5 table and run the real query
+/// over it. Returns the ids that match; the main index is never scanned.
+fn probe_matches(
+    conn: &Connection,
+    query: &str,
+    rows: &[(i64, Option<&str>, Option<&str>)],
+) -> Result<HashSet<i64>> {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.fx_search_probe
+             USING fts5(path, body, tokenize='unicode61');
+         DELETE FROM temp.fx_search_probe;",
+    )?;
+    {
+        let mut insert = conn.prepare(
+            "INSERT INTO temp.fx_search_probe(rowid, path, body) VALUES (?1, ?2, ?3)",
+        )?;
+        for (id, path, body) in rows {
+            insert.execute(params![id, path.unwrap_or(""), body.unwrap_or("")])?;
+        }
+    }
+    let matched: HashSet<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT rowid FROM temp.fx_search_probe WHERE fx_search_probe MATCH ?1")?;
+        let found = stmt
+            .query_map(params![query], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        found
+    };
+    conn.execute("DELETE FROM temp.fx_search_probe", [])?;
+    Ok(matched)
+}
+
+/// Bounded fast path: walks files_ranked in order, reads a batch of rows with
+/// their stored path and body, and stops at the limit or the walk cap. ASCII
+/// rows are tested in Rust; rows with non-ASCII text are tested by FTS5 through
+/// `probe_matches`, so the rule stays SQLite's. With `probe_all` (non-ASCII or
+/// underscore query tokens) every row goes through the probe. Returns None when
+/// the limit is not reached within WALK_CAP candidates.
+fn walk_ranked(
+    conn: &Connection,
+    query: &str,
+    tokens: &[String],
+    limit: i64,
+    after: Option<&SearchCursor>,
+    probe_all: bool,
+) -> Result<Option<Vec<(i64, f64, i64)>>> {
+    let mut order: Vec<(i64, f64, i64)> = Vec::with_capacity(limit as usize);
+    let mut cursor = after.cloned();
+    let mut scanned = 0usize;
+    while scanned < WALK_CAP {
+        let sql = format!(
+            "SELECT f.id, f.score, f.last_seen, files_fts.path, files_fts.body
+             FROM files f INDEXED BY files_ranked
+             LEFT JOIN files_fts ON files_fts.rowid = f.id
+             WHERE f.missing = 0 {after}
+             {order_by} LIMIT ?",
+            after = if cursor.is_some() { AFTER_ROW } else { "" },
+            order_by = RANK_ORDER,
+        );
+        let values = ranked_values(None, cursor.as_ref(), WALK_BATCH);
+        let rows: Vec<(i64, f64, i64, Option<String>, Option<String>)> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let fetched = rows.len();
+        if fetched == 0 {
+            return Ok(Some(order));
+        }
+        let mut decisions: Vec<Option<bool>> = Vec::with_capacity(fetched);
+        let mut pending: Vec<(usize, i64)> = Vec::new();
+        for (ix, (id, _, _, path, body)) in rows.iter().enumerate() {
+            if probe_all {
+                decisions.push(None);
+                pending.push((ix, *id));
+                continue;
+            }
+            match row_matches(path.as_deref(), body.as_deref(), tokens) {
+                Some(matched) => decisions.push(Some(matched)),
+                None => {
+                    decisions.push(None);
+                    pending.push((ix, *id));
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let probe_rows: Vec<(i64, Option<&str>, Option<&str>)> = pending
+                .iter()
+                .map(|(ix, id)| {
+                    let (_, _, _, path, body) = &rows[*ix];
+                    (*id, path.as_deref(), body.as_deref())
+                })
+                .collect();
+            let matched = probe_matches(conn, query, &probe_rows)?;
+            for (ix, id) in pending {
+                decisions[ix] = Some(matched.contains(&id));
+            }
+        }
+        for ((id, score, last_seen, _, _), decision) in rows.into_iter().zip(decisions) {
+            scanned += 1;
+            if decision == Some(true) {
+                order.push((id, score, last_seen));
+                if order.len() as i64 == limit {
+                    return Ok(Some(order));
+                }
+            }
+            cursor = Some(SearchCursor { score, last_seen, id });
+        }
+        if fetched < WALK_BATCH as usize {
+            // The index ended inside this batch, so this page is complete.
+            return Ok(Some(order));
+        }
+    }
+    Ok(None)
+}
+
+/// Small and medium match sets: read up to MATCH_LIMIT + 1 match rowids from
+/// FTS5. If there are more, return None so the caller uses the bounded walk or
+/// the exact ranked FTS query. Otherwise join the match ids (a temporary id
+/// set) to their file rows by primary key and sort just those rows by rank,
+/// recency and id. Used for non-ASCII or underscore query tokens, and when the
+/// walk hits its cap.
+fn match_list_order(
+    conn: &Connection,
+    query: &str,
+    limit: i64,
+    after: Option<&SearchCursor>,
+) -> Result<Option<Vec<(i64, f64, i64)>>> {
+    let ids: Vec<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT rowid FROM files_fts WHERE files_fts MATCH ?1 LIMIT ?2")?;
+        let rows = stmt.query_map(params![query, (MATCH_LIMIT + 1) as i64], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if ids.len() > MATCH_LIMIT {
+        return Ok(None);
+    }
+    if ids.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS fx_match_ids(id INTEGER PRIMARY KEY);
+         DELETE FROM temp.fx_match_ids;",
+    )?;
+    {
+        let mut insert = conn.prepare("INSERT INTO temp.fx_match_ids(id) VALUES (?1)")?;
+        for id in &ids {
+            insert.execute(params![id])?;
+        }
+    }
+    let sql = format!(
+        "SELECT f.id, f.score, f.last_seen
+         FROM temp.fx_match_ids CROSS JOIN files f ON f.id = temp.fx_match_ids.id
+         WHERE f.missing = 0 {after}
+         {order_by} LIMIT ?",
+        after = if after.is_some() { AFTER_ROW } else { "" },
+        order_by = RANK_ORDER,
+    );
+    let values = ranked_values(None, after, limit);
+    let order = {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    conn.execute("DELETE FROM temp.fx_match_ids", [])?;
+    Ok(Some(order))
+}
+
+/// The exact FTS5 query: materialise the matches, then walk files_ranked in
+/// order and stop at the limit. Used only when the match set is larger than
+/// MATCH_LIMIT and the walk does not apply (dense non-ASCII or underscore
+/// query tokens), or when a capped walk still leaves fewer than the limit.
+fn fts_ranked_order(
+    conn: &Connection,
+    query: &str,
+    limit: i64,
+    after: Option<&SearchCursor>,
+) -> Result<Vec<(i64, f64, i64)>> {
+    let sql = format!(
+        "SELECT f.id, f.score, f.last_seen
+         FROM files f INDEXED BY files_ranked
+         WHERE f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)
+           AND f.missing = 0 {after}
+         {order_by} LIMIT ?",
+        after = if after.is_some() { AFTER_ROW } else { "" },
+        order_by = RANK_ORDER,
+    );
+    let values = ranked_values(Some(query), after, limit);
+    // A fresh prepare is faster here than prepare_cached: rusqlite's cached
+    // statement path measured slower on this FTS5 join (qtime probe, 16 Dec).
+    let mut stmt = conn.prepare(&sql)?;
+    let order = stmt
+        .query_map(rusqlite::params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(order)
 }
 
 /// One page of results. Order is Rank, then recency, then id. Page two starts
@@ -58,70 +349,56 @@ pub fn search_page(
     limit: usize,
     after: Option<&SearchCursor>,
 ) -> Result<SearchPage> {
-    let Some(query) = fts_query(text) else {
+    let tokens = query_tokens(text);
+    if tokens.is_empty() {
         return Ok(SearchPage {
             hits: Vec::new(),
             next: None,
         });
-    };
-    let limit = limit.max(1) as i64;
-
-    // Drive from the ordered index files_ranked(missing, score DESC,
-    // last_seen DESC, id DESC) and test FTS5 membership per row. The planner
-    // materialises the matches once, then walks the index in order and stops
-    // at 50 hits. The old shape (scan every FTS match, probe files and rank,
-    // sort them) read and sorted tens of thousands of rows per query.
-    let sql = if after.is_some() {
-        "SELECT f.id, f.score, f.last_seen
-         FROM files f INDEXED BY files_ranked
-         WHERE f.missing = 0
-           AND (f.score < ?2
-                OR (f.score = ?2
-                    AND (f.last_seen < ?3 OR (f.last_seen = ?3 AND f.id < ?4))))
-           AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?1)
-         ORDER BY f.score DESC, f.last_seen DESC, f.id DESC
-         LIMIT ?5"
-    } else {
-        "SELECT f.id, f.score, f.last_seen
-         FROM files f INDEXED BY files_ranked
-         WHERE f.missing = 0
-           AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?1)
-         ORDER BY f.score DESC, f.last_seen DESC, f.id DESC
-         LIMIT ?2"
-    };
-
-    let mut values: Vec<Value> = vec![Value::Text(query.clone())];
-    if let Some(cursor) = after {
-        values.push(Value::Real(cursor.score));
-        values.push(Value::Integer(cursor.last_seen));
-        values.push(Value::Integer(cursor.id));
-        values.push(Value::Integer(limit));
-    } else {
-        values.push(Value::Integer(limit));
     }
+    let limit = limit.max(1) as i64;
+    let query = fts_query(&tokens);
+    let ascii_query = tokens
+        .iter()
+        .all(|t| t.bytes().all(|b| b.is_ascii_alphanumeric()));
 
-    // A fresh prepare is faster here than prepare_cached: rusqlite's cached
-    // statement path measured slower on this FTS5 join (qtime probe, 16 Dec).
-    let mut stmt = conn.prepare(sql)?;
-    let order = stmt
-        .query_map(rusqlite::params_from_iter(values.iter()), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, f64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Four bounded ways to get the page's ranked ids, cheapest first:
+    // 1. plain ASCII tokens: walk files_ranked and test stored text in Rust
+    //    (FTS5 probe only for non-ASCII rows); stops at 50 hits.
+    // 2. non-ASCII/underscore tokens, or a walk that hit its cap: if FTS5 has
+    //    at most MATCH_LIMIT matches, sort them directly by primary-key join.
+    // 3. a dense non-ASCII/underscore query (more than MATCH_LIMIT matches):
+    //    walk ranked rows and let the probe decide every row.
+    // 4. otherwise: the exact ranked FTS5 query.
+    let walked = if ascii_query {
+        walk_ranked(conn, &query, &tokens, limit, after, false)?
+    } else {
+        None
+    };
+    let order = if let Some(order) = walked {
+        order
+    } else {
+        match match_list_order(conn, &query, limit, after)? {
+            Some(order) => order,
+            None => {
+                let probed = if ascii_query {
+                    None
+                } else {
+                    walk_ranked(conn, &query, &tokens, limit, after, true)?
+                };
+                match probed {
+                    Some(order) => order,
+                    None => fts_ranked_order(conn, &query, limit, after)?,
+                }
+            }
+        }
+    };
 
     let mut hits = Vec::with_capacity(order.len());
     if !order.is_empty() {
         let now = crate::db::now();
         let since_30 = now - 30 * 86_400;
-        let tokens: Vec<String> = text
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_lowercase())
-            .collect();
+        let tokens = tokens.as_slice();
         let mut details = page_details(conn, &order, since_30)?;
         for (id, score, _) in order {
             let Some(row) = details.remove(&id) else {

@@ -272,6 +272,230 @@ fn search_pages_are_keyset_ordered_with_no_gaps_or_duplicates() {
     assert!(first[0].snippet.contains(timeline::SNIPPET_OPEN), "{}", first[0].snippet);
 }
 
+/// Builds the ordered ids directly from the search rule (FTS5 prefix query,
+/// then rank, recency and id). Independent of the code under test.
+fn fts_expected_ids(conn: &Connection, q: &str, limit: usize) -> Vec<i64> {
+    let tokens: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_lowercase())
+        .collect();
+    let fts: String = tokens
+        .iter()
+        .map(|t| format!("\"{t}\"*"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let sql = format!(
+        "SELECT f.id FROM files f INDEXED BY files_ranked
+         WHERE f.missing = 0
+           AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?1)
+         ORDER BY f.score DESC, f.last_seen DESC, f.id DESC LIMIT {limit}"
+    );
+    conn.prepare(&sql)
+        .unwrap()
+        .query_map(params![fts], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+fn insert_doc(conn: &Connection, id: i64, path: &str, score: f64, seen: i64, body: &str) {
+    conn.execute(
+        "INSERT INTO files(id, fid, path, size, mtime, first_seen, last_seen, score)
+         VALUES (?1, ?2, ?3, 5, 0, 0, ?4, ?5)",
+        params![id, format!("v:{id}"), path, seen, score],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO files_fts(rowid, path, body) VALUES (?1, ?2, ?3)",
+        params![id, path, body],
+    )
+    .unwrap();
+}
+
+#[test]
+fn fast_ascii_walk_gives_the_same_hits_as_the_fts_query() {
+    let (_dir, conn, _data) = setup();
+    let docs = [
+        (1i64, "C:/work/Alpha one.md", 0.9f64, 500i64, "alpha beta under_score 123"),
+        (2, "C:/work/notes-b.md", 0.5, 300, "ALPHABET and beta"),
+        (3, "C:/work/plan.md", 0.5, 400, "gamma delta"),
+        (4, "C:/work/file-000123.md", 0.2, 900, "foo bar café"),
+        (5, "C:/work/c.md", 0.2, 100, "foo_bar soup"),
+        (6, "C:/work/d.md", 0.1, 700, "nothing here"),
+    ];
+    for (id, path, score, seen, body) in docs {
+        insert_doc(&conn, id, path, score, seen, body);
+    }
+    // Prefixes, two words, digits, punctuation, mixed case, an underscore
+    // query and a diacritic match (the last two take the match-list path; the
+    // non-ASCII row goes through the FTS5 probe).
+    for q in ["alp", "ALPHA", "beta gam", "file-000", "123", "foo_bar", "cafe", "zzz-no-match"] {
+        let expected = fts_expected_ids(&conn, q, 20);
+        let got: Vec<i64> = timeline::search(&conn, q, 20)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(got, expected, "query {q:?}");
+    }
+}
+
+#[test]
+fn non_ascii_rows_and_queries_follow_the_fts_rule() {
+    let (_dir, conn, _data) = setup();
+    let docs = [
+        (1i64, "C:/work/a.md", 0.95f64, 500i64, "naïve résumé"),
+        (2, "C:/work/b.md", 0.9, 400, "café alpha"),
+        (3, "C:/work/c.md", 0.5, 300, "alpha beta"),
+        (4, "C:/work/d.md", 0.4, 200, "foo bar"),
+        (5, "C:/work/e.md", 0.3, 100, "café"),
+    ];
+    for (id, path, score, seen, body) in docs {
+        insert_doc(&conn, id, path, score, seen, body);
+    }
+    for q in ["alpha", "alp", "cafe", "naive", "foo_bar", "café", "résumé"] {
+        let expected = fts_expected_ids(&conn, q, 10);
+        let got: Vec<i64> = timeline::search(&conn, q, 10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(got, expected, "query {q:?}");
+    }
+    // The non-ASCII rows rank above and between the ASCII rows; the probe must
+    // decide them in rank order (doc 1 no match, doc 2 café matches, doc 3 yes).
+    let alpha: Vec<i64> = timeline::search(&conn, "alpha", 10)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(alpha, vec![2, 3]);
+}
+
+#[test]
+fn a_match_beyond_the_walk_cap_is_found_through_the_match_list() {
+    let (_dir, conn, _data) = setup();
+    conn.execute_batch("BEGIN").unwrap();
+    for n in 0..2100i64 {
+        let path = format!("C:/work/f{n}.md");
+        let body = if n == 2099 { "zebra crossing" } else { "plain words" };
+        insert_doc(&conn, n + 1, &path, -(n as f64), 100, body);
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    let hits = timeline::search(&conn, "zebra", 10).unwrap();
+    assert_eq!(hits.len(), 1, "the last-ranked match is found through the match-list path");
+    assert_eq!(hits[0].id, 2100);
+    assert!(hits[0].snippet.contains(timeline::SNIPPET_OPEN));
+}
+
+#[test]
+fn match_list_pages_keep_rank_order_without_gaps() {
+    let (_dir, conn, _data) = setup();
+    conn.execute_batch("BEGIN").unwrap();
+    for n in 0..80i64 {
+        let path = format!("C:/work/f{n}.md");
+        insert_doc(&conn, n + 1, &path, (80 - n) as f64 / 100.0, 1000 + n, "foo_bar");
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    let expected = fts_expected_ids(&conn, "foo_bar", 100);
+    assert_eq!(expected.len(), 80);
+    let mut seen = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0;
+    loop {
+        let page = timeline::search_page(&conn, "foo_bar", 50, cursor.as_ref()).unwrap();
+        pages += 1;
+        for hit in &page.hits {
+            seen.push(hit.id);
+        }
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+        assert!(pages < 5, "paging must end");
+    }
+    assert_eq!(pages, 2, "50 hits, then 30");
+    assert_eq!(seen, expected, "rank order, no gaps or duplicates");
+}
+
+#[test]
+fn a_medium_match_list_sorts_through_the_temp_id_set() {
+    let (_dir, conn, _data) = setup();
+    conn.execute_batch("BEGIN").unwrap();
+    // 2,000 matches is below MATCH_LIMIT, so the match-list path reads every
+    // match id into a temp table and sorts the matches by primary-key join.
+    for n in 0..2000i64 {
+        let path = format!("C:/work/f{n}.md");
+        insert_doc(&conn, n + 1, &path, n as f64, 100, "café flint_cloud");
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    for q in ["flint_cloud", "café"] {
+        let expected = fts_expected_ids(&conn, q, 50);
+        let got: Vec<i64> = timeline::search(&conn, q, 50)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(got, expected, "query {q:?}");
+        assert_eq!(got[0], 2000, "highest score first for {q:?}");
+    }
+    // Page two continues after the first page with no gap or repeat.
+    let first = timeline::search_page(&conn, "flint_cloud", 50, None).unwrap();
+    let next = first.next.expect("a next page cursor");
+    let second = timeline::search_page(&conn, "flint_cloud", 50, Some(&next)).unwrap();
+    let ids: Vec<i64> = first.hits.iter().chain(second.hits.iter()).map(|h| h.id).collect();
+    assert_eq!(ids, fts_expected_ids(&conn, "flint_cloud", 100));
+}
+
+#[test]
+fn a_dense_non_ascii_or_underscore_query_uses_the_probe_walk() {
+    let (_dir, conn, _data) = setup();
+    conn.execute_batch("BEGIN").unwrap();
+    // 8,300 matches is more than MATCH_LIMIT, so the match-list path declines.
+    // Both queries then walk ranked rows and let the FTS5 probe decide each one.
+    for n in 0..8300i64 {
+        let path = format!("C:/work/f{n}.md");
+        insert_doc(&conn, n + 1, &path, n as f64, 100, "café flint_cloud");
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    for q in ["café", "flint_cloud"] {
+        let expected = fts_expected_ids(&conn, q, 50);
+        let got: Vec<i64> = timeline::search(&conn, q, 50)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(got, expected, "query {q:?}");
+        assert_eq!(got.len(), 50);
+        assert_eq!(got[0], 8300, "highest score first for {q:?}");
+    }
+}
+
+#[test]
+fn a_dense_ascii_query_beyond_the_walk_cap_falls_back_to_the_ranked_fts_scan() {
+    let (_dir, conn, _data) = setup();
+    conn.execute_batch("BEGIN").unwrap();
+    // 2,000 high-ranked rows do not match; 8,300 lower-ranked rows do. The
+    // walk cap reads 2,048 rows (48 hits, under 50) and the match list (8,300)
+    // is over MATCH_LIMIT, so only the exact ranked FTS query returns the page.
+    for n in 0..10300i64 {
+        let path = format!("C:/work/f{n}.md");
+        let body = if n < 2000 { "plain words" } else { "zebra crossing" };
+        insert_doc(&conn, n + 1, &path, (10300 - n) as f64, 100, body);
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    let expected = fts_expected_ids(&conn, "zebra", 50);
+    assert_eq!(expected.len(), 50);
+    assert_eq!(expected[0], 2001, "the top matches sit below the non-matching rows");
+    let got: Vec<i64> = timeline::search(&conn, "zebra", 50)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.id)
+        .collect();
+    assert_eq!(got, expected);
+}
+
 #[test]
 fn palette_groups_files_projects_notes_and_actions() {
     let (dir, conn, data) = setup();

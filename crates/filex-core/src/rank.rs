@@ -30,17 +30,26 @@ pub fn frequency(opens_30d: i64) -> f64 {
 }
 
 fn upsert(conn: &Connection, kind: &str, id: i64, value: f64, ts: i64) -> Result<()> {
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(target_kind, target_id)
          DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at",
-        params![kind, id, value, ts],
     )?;
+    stmt.execute(params![kind, id, value, ts])?;
     Ok(())
 }
 
-/// Rewrites the scores. Run once an hour, and after a scan.
+/// Rewrites the scores. Run once an hour, and after a scan. One transaction
+/// and cached statements: at 1,000,000 files the per-row commits and SQL
+/// parsing took 34 s; the scores themselves need only a few seconds of work.
 pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let written = rescore_in(&tx, ts)?;
+    tx.commit()?;
+    Ok(written)
+}
+
+fn rescore_in(conn: &Connection, ts: i64) -> Result<usize> {
     let since_30 = ts - 30 * DAY;
     let alive = ts - 3 * DAY;
     let quiet = ts - 21 * DAY;
@@ -108,13 +117,12 @@ pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
         [],
     )?;
 
+    let mut best_stmt = conn.prepare_cached(
+        "SELECT COALESCE(MAX(score), 0) FROM rank
+         WHERE target_kind = 'file' AND target_id IN (SELECT id FROM files WHERE project_id = ?1)",
+    )?;
     for (project_id, last) in &project_last {
-        let best: f64 = conn.query_row(
-            "SELECT COALESCE(MAX(score), 0) FROM rank
-             WHERE target_kind = 'file' AND target_id IN (SELECT id FROM files WHERE project_id = ?1)",
-            params![project_id],
-            |r| r.get(0),
-        )?;
+        let best: f64 = best_stmt.query_row(params![project_id], |r| r.get(0))?;
         let days = (ts - last) as f64 / DAY as f64;
         let pulse = if *last >= alive { 0.2 } else { 0.0 };
         let mut value = score(recency(days), best, pulse);

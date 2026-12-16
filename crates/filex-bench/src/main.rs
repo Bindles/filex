@@ -86,7 +86,7 @@ fn help() {
 
   make   [--files 100000] [--projects 300]   build the test corpus, once
   scan [--mft]                              time a cold and a warm scan (or the MFT fast path)
-  search [--queries 500]                    time the search, p50 and p95
+  search [--queries 500]                    time the search, p50 and p95, plus six edge queries
   watch [--files 4000]                      write a burst, read it back, time the ledger
   timeline [--pages 200]                    time keyset pages over 100,000 events
   rank                                      time a full rank rescore on the index
@@ -548,7 +548,22 @@ struct SearchResult {
     queries: usize,
     times: Vec<f64>,
     hits: usize,
+    /// (label, query, median ms over 5 runs, hits): one fixed query per edge
+    /// class that the random word queries do not cover.
+    edge: Vec<(&'static str, &'static str, f64, usize)>,
 }
+
+/// Fixed queries for the paths the dense word queries miss: sparse path-only,
+/// medium prefix, zero matches, an underscore phrase, and non-ASCII zero and
+/// dense (the dense non-ASCII one takes the exact FTS5 fallback at 1M).
+const EDGE_QUERIES: [(&str, &str); 6] = [
+    ("sparse_path", "000123"),
+    ("medium_prefix", "004"),
+    ("zero", "zzznope"),
+    ("underscore_phrase", "flint_cloud"),
+    ("nonascii_zero", "café"),
+    ("nonascii_dense", "alphá"),
+];
 
 fn query(rng: &mut Rng) -> String {
     let first = *rng.pick(WORDS);
@@ -596,15 +611,38 @@ fn measure_search(db_file: &Path, queries: usize) -> Result<SearchResult> {
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
+    // Edge queries: one warm run, then the median of five timed runs.
+    let mut edge = Vec::with_capacity(EDGE_QUERIES.len());
+    for (label, text) in EDGE_QUERIES {
+        let _ = timeline::search(&conn, text, 50)?;
+        let mut runs = Vec::with_capacity(5);
+        let mut found = 0usize;
+        for _ in 0..5 {
+            let started = Instant::now();
+            found = timeline::search(&conn, text, 50)?.len();
+            runs.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        runs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        edge.push((label, text, runs[2], found));
+    }
+
     Ok(SearchResult {
         files,
         queries,
         times,
         hits,
+        edge,
     })
 }
 
 fn search_json(search: &SearchResult) -> serde_json::Value {
+    let mut edge = serde_json::Map::new();
+    for (label, text, ms, hits) in &search.edge {
+        edge.insert(
+            (*label).to_string(),
+            json!({"query": text, "ms": round(*ms, 2), "hits": hits}),
+        );
+    }
     json!({
         "measure": "search",
         "files": search.files,
@@ -614,6 +652,7 @@ fn search_json(search: &SearchResult) -> serde_json::Value {
         "p99_ms": round(percentile(&search.times, 99.0), 2),
         "max_ms": round(*search.times.last().unwrap_or(&0.0), 2),
         "hits_avg": round(search.hits as f64 / search.queries.max(1) as f64, 1),
+        "edge": serde_json::Value::Object(edge),
     })
 }
 
@@ -631,6 +670,9 @@ fn cmd_search(opts: &Opts) -> Result<ExitCode> {
         percentile(&search.times, 95.0),
         search.hits as f64 / search.queries as f64
     );
+    for (label, text, ms, hits) in &search.edge {
+        eprintln!("  edge {label} ({text:?}): {ms:.2} ms, {hits} hits");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

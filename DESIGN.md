@@ -296,7 +296,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms (W4) and 138–164 ms (16 Dec startup profile).
 12. [x] The speed guard: make, scan, search, watch, timeline, rank, scan --mft, gate (12 checks).
 13. [x] Clock: one background thread owns rank hourly, Wake weekly, nightly check and nightly prune.
-14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus re-run 16 Dec 2026 with the new scanner (cold scan 74.1–75.4 s, warm 14.7–16.7 s over two runs, 1,000,000 added, 0 missing; before the speed pass 553.4 s / 142.2 s; see §15.5); the scan's quadratic project lookup fixed to a root map and parent walk; MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts. On 16 Dec search, rank and the app were run on the 1M index: search p50 97.73 / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k budgets; cold start 400–427 ms, warm open 267–281 ms and window memory 81–112 MB miss theirs; the Today Alive cap (20 cards) cut window memory from 746–763 MB.
+14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus re-run 16 Dec 2026 with the new scanner (cold scan 74.1–75.4 s, warm 14.7–16.7 s over two runs, 1,000,000 added, 0 missing; before the speed pass 553.4 s / 142.2 s; see §15.5); the scan's quadratic project lookup fixed to a root map and parent walk; MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts. On 16 Dec search, rank and the app were run on the 1M index: after the bounded search walk, match-list path and rank transaction, search p50 0.58 / p95 0.84 ms on the 500-query word set and the 30-query p95 0.72 ms meet the 100k budgets on the final build (first A/B: 0.56 / 0.73 ms and 0.92 ms; before: 98.23 / 179.94 ms and 49.22 ms; earlier slower block 97.73 / 292.18 ms and 59.48 ms); edge queries at 1M are 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10.04 s in the A/B (final-build reruns 19.10 / 11.70 s; before 23.83 s); cold start 400–427 ms, warm open 267–281 ms and window memory 81–112 MB (five of six readings over 90 MB) still miss theirs (app numbers from the Today-cap build); the Today Alive cap (20 cards) cut window memory from 746–763 MB.
 
 **v0.2 — the reach (W13–W17 in the roadmap)**
 - [x] Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
@@ -488,14 +488,38 @@ projects against 300) and a larger database; that gap was not profiled.
 corpus build or the earlier scan), not a cold disk. On 16 December search, rank
 and the app were run on the same 1M index, while the PC ran 2.4–2.9 times
 slower than in the earlier scan (a re-scan took 216.15 s cold / 35.84 s warm):
-search p50 97.73 ms / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k
-budgets; rank took 34.06 s; the app took 400–427 ms cold and 267–281 ms warm,
-and its working set was 81–112 MB after the Today Alive band was capped at 20
-cards (before the cap Today drew all 19,994 alive projects and used 746–763 MB;
-100k control 62–70 MB). Search, cold start, warm open and window memory still
-miss at 1M on this PC. Timeline and old-schema migration on 1M are not measured;
-MFT remains unproven without Administrator. The full tables are in `PERF.md`,
-"1,000,000-file scan" and "1,000,000-file search, rank and app".
+search p50 97.73 ms / p95 292.18 ms and the 30-query p95 59.48 ms missed the
+100k budgets; rank took 34.06 s; the app took 400–427 ms cold and 267–281 ms
+warm, and its working set was 81–112 MB after the Today Alive band was capped
+at 20 cards (before the cap Today drew all 19,994 alive projects and used
+746–763 MB; 100k control 62–70 MB).
+
+On 16 December a bounded search walk and a one-transaction rank rescore were
+measured back-to-back against the old binary on a fresh 1M index (scan
+170.81 s cold / 32.26 s warm): search fell from p50 98.23 ms / p95 179.94 ms to
+p50 0.56 ms / p95 0.73 ms (500 queries, 50 hits each), the 30-query p95 from
+49.22 ms to 0.92 ms (30 of 30 sensible), and rank from 23.83 s to 10.04 s
+(100k: 2.62 s to 0.50 s). Search walks `files_ranked` in batches of 256 rows
+(cap 2,048 candidates), reads `files_fts` path and body by rowid, applies the
+exact ASCII token-prefix rule and stops at 50 hits; non-ASCII rows are decided
+by a temporary FTS5 probe. Non-ASCII or underscore query tokens, and ASCII
+queries that hit the walk cap, use a match-list path: up to 8,192 FTS5 match
+ids are sorted by primary-key join (zero matches return at once); dense
+non-ASCII or underscore queries walk ranked rows through the FTS5 probe; the
+exact FTS5 query is the last fallback. On the final build the 500-query word
+set measured p50 0.58 / p95 0.84 ms and the 30-query p95 0.72 ms; edge queries
+at 1M measured 4.41 ms sparse path, 5.81 ms medium prefix, 4.55 ms zero, 0.19
+ms non-ASCII zero, 18.72 ms dense non-ASCII and 51.46 ms for an underscore
+phrase of two common words (4,124 matches, just over the 50 ms p95 budget).
+The 20 / 50 ms budgets are met on the 500-query word set at 1M on this PC;
+cold start (400–427 ms against 300 ms), warm open (267–281 ms against 100 / 40
+ms) and window memory (81–112 MB against 90 MB; five of six readings over) still
+miss at 1M; those app numbers are from the Today-cap build and were not
+re-measured after the search and rank fix (no app UI code changed). Timeline
+and old-schema migration on 1M are not measured; MFT remains unproven without
+Administrator. The full tables are in `PERF.md`, "1,000,000-file scan",
+"1,000,000-file search, rank and app" and "1M search and rank after the bounded
+walk".
 
 ### 15.6 Toolchain
 
@@ -545,8 +569,8 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
-| Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap |
+| Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only. 16 Dec: bounded ASCII walk in batches of 256 ranked rows (cap 2,048 candidates), FTS5 probe for non-ASCII rows, match-list path for non-ASCII/underscore tokens and cap misses (up to 8,192 ids sorted by primary-key join), probe walk for dense non-ASCII/underscore, exact FTS5 last; 1M search p50 98.23 → 0.56 ms / p95 179.94 → 0.73 ms in the A/B, 0.58 / 0.84 ms on the final build; edge queries 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap; 10.25 MB after the bounded search walk and rank transaction; 10.26 MB after the search and rank audit follow-up |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -562,7 +586,12 @@ rebuilds the D3D11 device (94–102 ms alone) and then creates the window and
 renderer (46–59 ms). App data on the 100k index is now 12–14 ms of that, down
 from two ~10 s Today reads. On 16 Dec the 100k control measured 203–256 ms and
 the 1M index 267–281 ms warm (400–427 ms cold against 300 ms); window working
-set on 1M was 81–112 MB against 90 MB, 62.5–69.5 MB on the 100k control.
+set on 1M was 81–112 MB against 90 MB, 62.5–69.5 MB on the 100k control. On the same 1M index search and the 30-query p95 meet their budgets on the
+500-query word set after the bounded walk and match-list path (final build p50
+0.58 / p95 0.84 ms; 30-query p95 0.72 ms; first A/B 0.56 / 0.73 ms and 0.92 ms;
+edge queries 0.19–18.72 ms except an underscore phrase of two common words at
+51.46 ms) and rank takes 10.04 s in the A/B (final-build reruns 19.10 / 11.70 s;
+§15.5).
 
 ---
 
@@ -584,14 +613,21 @@ sign the MSI and test install, upgrade and uninstall on a clean VM; write 30
 real user queries and tune Rank against them; the embedding spike (decision for
 1.0 is no); Narrator and system text scale/contrast; battery, 4 GB laptop and
 two-machine gate runs; the ten-person beta; a second machine, CPU measurement
-and the signed release (seven release gate runs on this PC pass 12 of 12 each;
-start, memory and journal were not re-run three times). On the 1M index, search
-(p50 97.73 / p95 292.18 ms), the 30-query set (p95 59.48 ms), cold start
-(400–427 ms), warm open (267–281 ms) and window memory (81–112 MB against
-90 MB) miss their 100k budgets; the Today Alive cap (20 cards) cut 1M window
-memory from 746–763 MB. Several checks are not proven on a real desktop: warm
-reopen from the tray (138–164 ms against 100 ms after the startup profile;
-118–155 ms in W4; 267–281 ms on 1M), scroll frames with a person scrolling,
-the MFT fast path (needs Administrator), a real full-disk snapshot run, and the
-10,000-row duplicate view (no app view).
+and the signed release (thirteen release gate runs on this PC pass 12 of 12
+each; start, memory and journal were not re-run three times). On the 1M index,
+after the bounded search walk, match-list path and rank transaction, search
+(final build p50 0.58 / p95 0.84 ms; first A/B 0.56 / 0.73 ms; before 98.23 /
+179.94 ms) and the 30-query set (p95 0.72 ms; first A/B 0.92 ms; before 49.22
+ms) meet their 100k budgets on the 500-query word set, edge queries are 0.19–
+18.72 ms except an underscore phrase of two common words at 51.46 ms (over 50
+ms), and rank takes 10.04 s in the A/B (final-build reruns 19.10 / 11.70 s;
+before 23.83 s). Cold
+start (400–427 ms), warm open (267–281 ms) and window memory (81–112 MB against
+90 MB; five of six readings over) still miss at 1M; those app numbers are from
+the Today-cap build and were not re-measured after the search fix. The Today
+Alive cap (20 cards) cut 1M window memory from 746–763 MB. Several checks are
+not proven on a real desktop: warm reopen from the tray (138–164 ms against
+100 ms after the startup profile; 118–155 ms in W4; 267–281 ms on 1M), scroll
+frames with a person scrolling, the MFT fast path (needs Administrator), a real
+full-disk snapshot run, and the 10,000-row duplicate view (no app view).
 The truth for every week is in `ROADMAP.md` and `PERF.md`.

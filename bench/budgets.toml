@@ -13,7 +13,7 @@
 updated = "2026-12-16"
 machine = "this PC, Windows, rustc 1.100.1"
 profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
-state = "W1-W24 built, with named gaps. Tests 113 pass. Startup profile 16 Dec: cold start 295-301 ms empty DB and 292-300 ms on the 100,000-file index; warm open 138-164 ms, over its 100 / 40 ms targets (D3D11 rebuild 93-97 ms, window renderer 46-59 ms). 1M corpus (20,000 projects): scan 74.1-75.4 s cold / 14.7-16.7 s warm earlier; a 16 Dec re-run while the PC ran 2.4-2.9x slower took 216.15 s cold / 35.84 s warm. On that 1M index search p50 97.73 / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k budgets; rank 34.06 s; app cold 400-427 ms, warm 267-281 ms, window working set 81-112 MB after Today's Alive band was capped at 20 cards (was 746-763 MB on 19,994 cards; Today load 118 -> 55 ms) and the Projects list draws visible rows only. Window memory on the 100k control 62.5-69.5 MB. MFT fast path needs Administrator rights. W23 error paths covered by 13 new tests and two headless app runs on a corrupt index (first frames 329 and 379 ms, no crash note). Seven release gate runs on 16 Dec pass 12 of 12 each: three on the W23 build (scan 4.22-5.89 s cold / 1.02-1.89 s warm, search p50 4.67-9.58 / p95 8.12-30.01 ms, binary 10.23 MB) and four after the Today cap (scan 5.79-15.26 s cold — the 15.26 s run right after the 1M cleanup, the other three 5.79-6.33 s — / 1.72-1.96 s warm, search p50 8.82-9.58 / p95 16.29-17.85 ms, timeline p95 0.29-0.60 ms, watch 0 lost, 1.4-2.8 ms, binary 10.24 MB). Not done: 1M search, 30-query, cold start, warm open and window memory budgets miss; Timeline and old-schema migration on 1M not measured; signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing; a real full disk and a real network share were not run; start, memory, journal and CPU were not re-run three times."
+state = "W1-W24 built, with named gaps. Tests 120 pass. Startup profile 16 Dec: cold start 295-301 ms empty DB and 292-300 ms on the 100,000-file index; warm open 138-164 ms, over its 100 / 40 ms targets (D3D11 rebuild 93-97 ms, window renderer 46-59 ms). 1M corpus (20,000 projects): scan 74.1-75.4 s cold / 14.7-16.7 s warm earlier; a 16 Dec re-run while the PC ran 2.4-2.9x slower took 216.15 s cold / 35.84 s warm. A new 1M index (scan 170.81 s cold / 32.26 s warm, built in 621.2 s) was measured back-to-back with the old binary: bounded search walk and match-list path: first A/B p50 98.23 -> 0.56 ms / p95 179.94 -> 0.73 ms (500 queries, 50 hits each), 30-query p95 49.22 -> 0.92 ms (30 of 30 sensible), rank 23,830.6 -> 10,040.3 ms (100k: 2,617.4 -> 496.4 ms); final build 500 word queries p50 0.58 / p95 0.84 ms, 30-query p95 0.72 ms, edge queries 0.19-18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms), rank 19,097 / 11,697 ms on later reruns; the 20 / 50 ms budgets are met on the 500-query word set at 1M (earlier slower block: p50 97.73 / p95 292.18 ms, 30-query p95 59.48 ms, rank 34.06 s). App cold 400-427 ms, warm 267-281 ms, window working set 81-112 MB after Today's Alive band was capped at 20 cards (was 746-763 MB on 19,994 cards; Today load 118 -> 55 ms; app numbers from the Today-cap build, not re-measured after the search and rank fix) and the Projects list draws visible rows only. Window memory on the 100k control 62.5-69.5 MB. MFT fast path needs Administrator rights. W23 error paths covered by 13 new tests and two headless app runs on a corrupt index (first frames 329 and 379 ms, no crash note). Thirteen release gate runs on 16 Dec pass 12 of 12 each: ten earlier (three on the W23 build: scan 4.22-5.89 s cold / 1.02-1.89 s warm, search p50 4.67-9.58 / p95 8.12-30.01 ms, binary 10.23 MB; four after the Today cap: scan 5.79-15.26 s cold — the 15.26 s run right after the 1M cleanup, the other three 5.79-6.33 s — / 1.72-1.96 s warm, search p50 8.82-9.58 / p95 16.29-17.85 ms, timeline p95 0.29-0.60 ms, watch 0 lost, 1.4-2.8 ms, binary 10.24 MB; three after the bounded walk: scan 5.15-11.42 s cold / 1.67-2.57 s warm, search p50 0.48-1.20 / p95 0.82-7.69 ms, timeline p95 0.20-0.41 ms, watch 0 lost, 1.1-4.2 ms, binary 10.25 MB) and three on the final binary (scan 5.07-5.58 s cold / 1.54-1.62 s warm, search p50 0.78-1.08 / p95 1.41-1.74 ms, timeline p95 0.34-0.49 ms, watch 0 lost, 1.7-4.5 ms, binary 10.26 MB). Not done: cold start, warm open and window memory budgets miss at 1M (search and the 30-query target meet on the 500-query word set; an underscore phrase of two common words takes 51.46 ms at 1M); Timeline and old-schema migration on 1M not measured; signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing; a real full disk and a real network share were not run; start, memory, journal and CPU were not re-run three times."
 
 [start]
 # measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
@@ -40,12 +40,23 @@ warm_open_to_first_frame_ms = 40
 # W6/W12 2026-12-16: keyset pages of 50 ordered by (score, last_seen, id). The final
 # query drives files_ranked(missing, score DESC, last_seen DESC, id DESC) and checks
 # FTS5 membership per row; files.score is kept by rank::rescore.
-# Latest gate (quiet PC): p50 4.7 ms, p95 8.0 ms (earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
-# p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
-# Three release gate runs 2026-12-16 on the W23 binary: p50 4.67-9.58 ms, p95 8.12-30.01 ms.
-# Four more after the Today cap (last one after the audit fixes): p50 8.82-9.58 ms, p95 16.29-17.85 ms, binary 10.24 MB.
-# 1M index (20,000 projects) 16 Dec, while the PC ran 2.4-2.9x slower: p50 97.73 ms, p95 292.18 ms;
-# 30-query p95 59.48 ms (30 of 30 sensible). Misses 20 / 50 and the 40 ms 30-query target at 1M.
+# 2026-12-16 bounded walk: read ranked rows in batches of 256 (cap 2,048), test
+# path/body in Rust for plain ASCII tokens, probe non-ASCII rows with FTS5; a
+# match-list path handles non-ASCII/underscore tokens and cap misses (up to 8,192
+# match ids sorted by primary-key join), a probe walk handles dense non-ASCII or
+# underscore queries, and the exact FTS5 query is the last fallback. Same hits;
+# stops at 50. `filex-bench search` also times six edge queries.
+# Latest three release gate runs 2026-12-16 on the final binary: p50 0.78-1.08 ms,
+# p95 1.41-1.74 ms. Earlier ten runs: 0.48-1.20 / 0.82-7.69 ms after the bounded
+# walk and 4.67-9.58 / 8.12-30.01 ms before it.
+# Standalone 500 queries, 100k: 0.58 / 0.75 ms (before: 5.08 / 8.86 ms; quiet gate earlier 4.7 / 8.0 ms).
+# 1M index (20,000 projects) 16 Dec, back-to-back old/new on a fresh index: p50 98.23 -> 0.56 ms,
+# p95 179.94 -> 0.73 ms (500 queries, 50 hits each); 30-query p95 49.22 -> 0.92 ms (30 of 30
+# sensible). Final build: 500 word queries p50 0.58 / p95 0.84 ms, 30-query p95 0.72 ms; edge
+# queries 0.19-18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124
+# matches, over 50 ms). The 20 / 50 ms budgets are met on the 500-query word set at 1M (earlier
+# slower block: p50 97.73 ms, p95 292.18 ms, 30-query p95 59.48 ms). The first W6 version
+# measured 367 ms p50.
 p50_ms = 20
 p95_ms = 50
 # The average number of results for a 50-hit request. A search that finds
@@ -55,6 +66,7 @@ hits_per_query = 40
 [timeline]
 # one page of rows, 100,000 events. Measured 2026-12-16 (W7, gate): 100 pages of 200 rows,
 # p50 0.14 to 0.26 ms, p95 0.16 to 0.81 ms, 0 duplicates across quiet and loaded runs.
+# Latest three gates 2026-12-16 (final binary): p95 0.494 / 0.341 / 0.359 ms; thirteen runs on 16 Dec 0.20-0.60 ms p95.
 page_ms = 8
 # Scroll frames with a person scrolling: not measured yet; the app has the frame counter wired.
 scroll_fps = 60
@@ -70,7 +82,9 @@ scroll_fps = 60
 # "Cold" means an empty index; the page cache is warm because the corpus was just made.
 # Three release gate runs 2026-12-16 on the W23 binary: 4.22-5.89 s cold, 1.02-1.89 s warm.
 # Four after the Today cap: 5.79-15.26 s cold (15.26 s run right after the 1M cleanup; other three 5.79-6.33 s), 1.72-1.96 s warm.
+# Three on the final binary (bounded search walk and rank fix): 5.15-11.42 s cold, 1.67-2.57 s warm.
 # 1M re-run 16 Dec while the PC ran 2.4-2.9x slower: 216.15 s cold / 35.84 s warm, 0 missing.
+# Later 1M re-run 16 Dec: 170.81 s cold / 32.26 s warm, 0 missing (corpus built in 621.2 s).
 # This is the plain walk. The MFT fast path (`scan --mft`, W12) needs Administrator
 # rights on the volume and is not proven on the standard account of this PC.
 files = 100000
