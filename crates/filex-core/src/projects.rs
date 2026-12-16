@@ -3,6 +3,7 @@
 use crate::db;
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Folders that never hold a project root we care about.
@@ -194,6 +195,17 @@ pub struct ProjectView {
     pub majority_writer: Option<WriterGroup>,
 }
 
+/// The one card order: score, then the latest event, then the name.
+fn sort_cards(cards: &mut [ProjectCard]) {
+    cards.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.last_alive.cmp(&a.last_alive))
+            .then(a.name.cmp(&b.name))
+    });
+}
+
 /// Every project, ranked: score, then the latest event, then the name.
 pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
     let mut stmt = conn.prepare(
@@ -218,14 +230,66 @@ pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
         })
     })?;
     let mut cards = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    cards.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(b.last_alive.cmp(&a.last_alive))
-            .then(a.name.cmp(&b.name))
-    });
+    sort_cards(&mut cards);
     Ok(cards)
+}
+
+/// The Today bands in one pass: the top `continue_limit` projects, up to
+/// `alive_limit` more whose latest event is at or after `alive_cutoff`, and
+/// how many alive projects do not fit in the band. File and session counts
+/// are read only for the cards shown, so hidden projects do not read them.
+/// The project list still reads each project's last-alive and score.
+pub fn today_cards(
+    conn: &Connection,
+    continue_limit: usize,
+    alive_cutoff: i64,
+    alive_limit: usize,
+) -> Result<(Vec<ProjectCard>, Vec<ProjectCard>, usize)> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, p.root, p.marker,
+                COALESCE((SELECT MAX(e.ts) FROM events e WHERE e.project_id = p.id), p.created_at),
+                COALESCE((SELECT r.score FROM rank r
+                          WHERE r.target_kind = 'project' AND r.target_id = p.id), 0)
+         FROM projects p",
+    )?;
+    let mut cards: Vec<ProjectCard> = stmt
+        .query_map([], |row| {
+            Ok(ProjectCard {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                root: row.get(2)?,
+                marker: row.get(3)?,
+                last_alive: row.get(4)?,
+                files: 0,
+                sessions: 0,
+                score: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    sort_cards(&mut cards);
+    let mut continue_cards: Vec<ProjectCard> = cards.iter().take(continue_limit).cloned().collect();
+    let taken: HashSet<i64> = continue_cards.iter().map(|card| card.id).collect();
+    let mut alive: Vec<ProjectCard> = Vec::new();
+    let mut alive_more = 0usize;
+    for card in cards
+        .into_iter()
+        .filter(|card| card.last_alive >= alive_cutoff && !taken.contains(&card.id))
+    {
+        if alive.len() < alive_limit {
+            alive.push(card);
+        } else {
+            alive_more += 1;
+        }
+    }
+    let mut files_stmt =
+        conn.prepare("SELECT COUNT(*) FROM files WHERE project_id = ?1 AND missing = 0")?;
+    let mut sessions_stmt =
+        conn.prepare("SELECT COUNT(*) FROM sessions WHERE project_id = ?1")?;
+    for card in continue_cards.iter_mut().chain(alive.iter_mut()) {
+        card.files = files_stmt.query_row([card.id], |r| r.get::<_, i64>(0))? as usize;
+        card.sessions = sessions_stmt.query_row([card.id], |r| r.get::<_, i64>(0))? as usize;
+    }
+    Ok((continue_cards, alive, alive_more))
 }
 
 /// One project: its files, sessions, the last 3 files to continue, and its notes.

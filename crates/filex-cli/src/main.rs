@@ -887,6 +887,9 @@ fn run() -> Result<()> {
             for card in &view.alive {
                 println!("  {:<22} last alive {}", card.name, when(card.last_alive));
             }
+            if view.alive_more > 0 {
+                println!("  ... and {} more projects", view.alive_more);
+            }
             println!("changed today:");
             if view.changed_today.is_empty() {
                 println!("  no changes in the last day");

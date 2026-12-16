@@ -13,7 +13,7 @@
 updated = "2026-12-16"
 machine = "this PC, Windows, rustc 1.100.1"
 profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
-state = "W1-W24 built, with named gaps. Measured: cold start, binary, memory (window and tray), journal read, scan, search, watch and timeline pages. Startup profile 16 Dec: cold start 295-301 ms empty DB and 292-300 ms on the 100,000-file index; warm open 138-164 ms across empty DB and 100,000-file index, still over its 100 ms and 40 ms targets because the D3D11 device (93-97 ms) and the window renderer (46-59 ms) are rebuilt; the app's data part is 12-14 ms. Window memory and scroll fps were not re-measured after W4. MFT fast path needs Administrator rights. 1,000,000 files scanned cold in 74.1-75.4 s and warm in 14.7-16.7 s over two runs with the new scanner (before the speed pass 553.4 s / 142.2 s). W23 error paths covered by 13 new tests (locked, read-only, simulated-full and corrupt index, missing folder/volume, failed copy) and two headless app runs on a corrupt index (first frames 329 and 379 ms, no crash note); three release gate runs on 16 Dec pass 12 of 12 each (scan 4.22-5.89 s cold / 1.02-1.89 s warm, search p50 4.67-9.58 / p95 8.12-30.01 ms, timeline p95 0.20-0.22 ms, watch 0 lost, 1.2-4.0 ms, binary 10.23 MB). Not done: signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing; a real full disk and a real network share were not run; start, memory, journal and CPU were not re-run three times."
+state = "W1-W24 built, with named gaps. Tests 113 pass. Startup profile 16 Dec: cold start 295-301 ms empty DB and 292-300 ms on the 100,000-file index; warm open 138-164 ms, over its 100 / 40 ms targets (D3D11 rebuild 93-97 ms, window renderer 46-59 ms). 1M corpus (20,000 projects): scan 74.1-75.4 s cold / 14.7-16.7 s warm earlier; a 16 Dec re-run while the PC ran 2.4-2.9x slower took 216.15 s cold / 35.84 s warm. On that 1M index search p50 97.73 / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k budgets; rank 34.06 s; app cold 400-427 ms, warm 267-281 ms, window working set 81-112 MB after Today's Alive band was capped at 20 cards (was 746-763 MB on 19,994 cards; Today load 118 -> 55 ms) and the Projects list draws visible rows only. Window memory on the 100k control 62.5-69.5 MB. MFT fast path needs Administrator rights. W23 error paths covered by 13 new tests and two headless app runs on a corrupt index (first frames 329 and 379 ms, no crash note). Seven release gate runs on 16 Dec pass 12 of 12 each: three on the W23 build (scan 4.22-5.89 s cold / 1.02-1.89 s warm, search p50 4.67-9.58 / p95 8.12-30.01 ms, binary 10.23 MB) and four after the Today cap (scan 5.79-15.26 s cold — the 15.26 s run right after the 1M cleanup, the other three 5.79-6.33 s — / 1.72-1.96 s warm, search p50 8.82-9.58 / p95 16.29-17.85 ms, timeline p95 0.29-0.60 ms, watch 0 lost, 1.4-2.8 ms, binary 10.24 MB). Not done: 1M search, 30-query, cold start, warm open and window memory budgets miss; Timeline and old-schema migration on 1M not measured; signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing; a real full disk and a real network share were not run; start, memory, journal and CPU were not re-run three times."
 
 [start]
 # measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
@@ -28,6 +28,8 @@ cold_to_first_frame_ms = 300
 # GPU attach 93 to 97 ms, window and renderer 46 to 59 ms, app data 12 to 14 ms. With the session kept
 # it is 30 ms, but the tray stays 56.5 MB against the 40 MB tray budget.
 # Budgets below stay; both W4 and the startup profile miss them. See PERF.md.
+# 16 Dec 1M index probe after the Today cap: cold 400-427 ms, warm 267-281 ms (100k control 335-392 / 203-256 ms
+# in the slower session). Both miss 300 / 100 / 40 at 1M.
 warm_open_to_last_screen_ms = 100
 warm_open_to_first_frame_ms = 40
 
@@ -40,7 +42,10 @@ warm_open_to_first_frame_ms = 40
 # FTS5 membership per row; files.score is kept by rank::rescore.
 # Latest gate (quiet PC): p50 4.7 ms, p95 8.0 ms (earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
 # p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
-# Three release gate runs 2026-12-16 on the final binary: p50 4.67-9.58 ms, p95 8.12-30.01 ms.
+# Three release gate runs 2026-12-16 on the W23 binary: p50 4.67-9.58 ms, p95 8.12-30.01 ms.
+# Four more after the Today cap (last one after the audit fixes): p50 8.82-9.58 ms, p95 16.29-17.85 ms, binary 10.24 MB.
+# 1M index (20,000 projects) 16 Dec, while the PC ran 2.4-2.9x slower: p50 97.73 ms, p95 292.18 ms;
+# 30-query p95 59.48 ms (30 of 30 sensible). Misses 20 / 50 and the 40 ms 30-query target at 1M.
 p50_ms = 20
 p95_ms = 50
 # The average number of results for a 50-hit request. A search that finds
@@ -63,7 +68,9 @@ scroll_fps = 60
 # W12 1,000,000 files / 20,000 projects before the speed pass: 553.4 s cold (9.2 min), 142.2 s warm.
 # Re-run 2026-12-16 with the new scanner: 74.1-75.4 s cold, 14.7-16.7 s warm over two runs.
 # "Cold" means an empty index; the page cache is warm because the corpus was just made.
-# Three release gate runs 2026-12-16 on the final binary: 4.22-5.89 s cold, 1.02-1.89 s warm.
+# Three release gate runs 2026-12-16 on the W23 binary: 4.22-5.89 s cold, 1.02-1.89 s warm.
+# Four after the Today cap: 5.79-15.26 s cold (15.26 s run right after the 1M cleanup; other three 5.79-6.33 s), 1.72-1.96 s warm.
+# 1M re-run 16 Dec while the PC ran 2.4-2.9x slower: 216.15 s cold / 35.84 s warm, 0 missing.
 # This is the plain walk. The MFT fast path (`scan --mft`, W12) needs Administrator
 # rights on the volume and is not proven on the standard account of this PC.
 files = 100000
@@ -87,6 +94,8 @@ read_records_per_s = 1000000
 
 [memory]
 # with a window open, measured 58.1-60.0 MB working set on W4 (60.5 MB on W0).
+# 16 Dec: 100k control 62.5-69.5 MB; 1M index 81-112 MB after Today's Alive band was capped at 20 cards
+# (before: 746-763 MB on 19,994 cards; Today load 118 -> 55 ms). Budget stays 90 MB; 5 of 6 1M readings over.
 window_mb = 90
 # tray only, no window, GPU session detached. Measured 36.1-37.5 MB working set 5 s after close,
 # settling to about 35 MB working set / 14 MB private at about 11 s. Raised 35 -> 40 on 2026-12-15.

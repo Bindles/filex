@@ -72,6 +72,110 @@ fn today_shows_continue_alive_changed_and_wake() {
 }
 
 #[test]
+fn today_caps_the_alive_band_and_counts_the_rest() {
+    let conn = db::open_memory().unwrap();
+    let ts = 2_000_000_000i64;
+    for n in 1..=30 {
+        conn.execute(
+            "INSERT INTO projects(id, name, root, created_at) VALUES (?1, ?2, ?3, 0)",
+            params![n, format!("p{n:02}"), format!("C:/p{n}")],
+        )
+        .unwrap();
+        let path = format!("C:/p{n}/f.md");
+        let id = insert_file(&conn, &path, Some(n), ts - 60);
+        insert_event(&conn, ts - 60, "write", "test", Some(id), Some(n), &path);
+    }
+    // A project last alive long ago is not Alive and is not counted as hidden.
+    conn.execute(
+        "INSERT INTO projects(id, name, root, created_at) VALUES (31, 'old', 'C:/old', 0)",
+        [],
+    )
+    .unwrap();
+    let old = insert_file(&conn, "C:/old/f.md", Some(31), ts - 10 * DAY);
+    insert_event(
+        &conn,
+        ts - 10 * DAY,
+        "write",
+        "test",
+        Some(old),
+        Some(31),
+        "C:/old/f.md",
+    );
+    conn.execute(
+        "INSERT INTO sessions(start, end, project_id, label, confidence)
+         VALUES (?1, ?2, 7, 'p07', 1.0)",
+        params![ts - 60, ts - 60],
+    )
+    .unwrap();
+
+    let page = today::snapshot(&conn, ts).unwrap();
+    assert_eq!(page.continue_cards.len(), 6, "six Continue cards");
+    assert_eq!(page.alive.len(), 20, "the Alive band is capped at twenty");
+    assert_eq!(page.alive_more, 4, "p27..p30 are alive but do not fit");
+    assert_eq!(page.alive[0].name, "p07");
+    assert_eq!(page.alive[0].files, 1, "shown cards still carry counts");
+    assert_eq!(page.alive[0].sessions, 1);
+    assert_eq!(page.alive[19].name, "p26");
+    assert!(
+        !page.alive.iter().any(|card| card.name == "old"),
+        "a project quiet for ten days is not alive"
+    );
+}
+
+#[test]
+fn today_cards_keep_the_same_order_and_counts_as_cards() {
+    let conn = db::open_memory().unwrap();
+    let ts = 2_000_000_000i64;
+    for n in 1..=8 {
+        conn.execute(
+            "INSERT INTO projects(id, name, root, created_at) VALUES (?1, ?2, ?3, 0)",
+            params![n, format!("p{n}"), format!("C:/p{n}")],
+        )
+        .unwrap();
+        let path = format!("C:/p{n}/f.md");
+        let last_seen = ts - n as i64 * 60;
+        let id = insert_file(&conn, &path, Some(n), last_seen);
+        insert_event(&conn, last_seen, "write", "test", Some(id), Some(n), &path);
+    }
+    // Two projects get real rank scores; the rest tie on score and fall back
+    // to last-alive and name, the same way projects::cards sorts them.
+    conn.execute(
+        "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES ('project', 2, 2.0, ?1)",
+        params![ts],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES ('project', 5, 3.0, ?1)",
+        params![ts],
+    )
+    .unwrap();
+
+    let all = filex_core::projects::cards(&conn).unwrap();
+    let (continue_cards, alive, more) =
+        filex_core::projects::today_cards(&conn, 6, ts - 3 * DAY, 20).unwrap();
+    let expected_continue: Vec<i64> = all.iter().take(6).map(|card| card.id).collect();
+    let expected_alive: Vec<i64> = all.iter().skip(6).map(|card| card.id).collect();
+    assert_eq!(
+        continue_cards.iter().map(|card| card.id).collect::<Vec<_>>(),
+        expected_continue,
+        "Continue keeps the cards() order"
+    );
+    assert_eq!(
+        alive.iter().map(|card| card.id).collect::<Vec<_>>(),
+        expected_alive,
+        "Alive keeps the cards() order"
+    );
+    assert_eq!(more, 0);
+    assert_eq!(continue_cards[0].id, 5, "highest score first");
+    assert_eq!(continue_cards[1].id, 2, "second score next");
+    assert_eq!(
+        continue_cards.iter().map(|card| card.files).collect::<Vec<_>>(),
+        all.iter().take(6).map(|card| card.files).collect::<Vec<_>>(),
+        "counts on Continue cards match cards()"
+    );
+}
+
+#[test]
 fn today_changed_shows_each_path_once_newest_first() {
     let conn = db::open_memory().unwrap();
     let ts = 2_000_000_000i64;

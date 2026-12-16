@@ -9,6 +9,9 @@ const DAY: i64 = 86_400;
 const CONTINUE_CARDS: usize = 6;
 const ALIVE_DAYS: i64 = 3;
 const CHANGED_LIMIT: usize = 20;
+/// Most Alive cards drawn on Today. The rest are counted and named in a line
+/// that points at the Projects screen.
+const ALIVE_LIMIT: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct TodayFile {
@@ -22,6 +25,8 @@ pub struct TodayFile {
 pub struct Today {
     pub continue_cards: Vec<projects::ProjectCard>,
     pub alive: Vec<projects::ProjectCard>,
+    /// Alive projects that do not fit in the Alive band.
+    pub alive_more: usize,
     pub changed_today: Vec<TodayFile>,
     pub wake: Vec<wake::Card>,
     /// The small apps seen most recently (W14). A table, not a process.
@@ -32,15 +37,9 @@ pub struct Today {
 /// other projects alive in the last three days, files changed in the last day,
 /// and the next Wake cards (the weekly cap still applies).
 pub fn snapshot(conn: &Connection, ts: i64) -> Result<Today> {
-    let cards = projects::cards(conn)?;
-    let continue_cards: Vec<projects::ProjectCard> =
-        cards.iter().take(CONTINUE_CARDS).cloned().collect();
-    let taken: HashSet<i64> = continue_cards.iter().map(|card| card.id).collect();
     let alive_cutoff = ts - ALIVE_DAYS * DAY;
-    let alive: Vec<projects::ProjectCard> = cards
-        .into_iter()
-        .filter(|card| card.last_alive >= alive_cutoff && !taken.contains(&card.id))
-        .collect();
+    let (continue_cards, alive, alive_more) =
+        projects::today_cards(conn, CONTINUE_CARDS, alive_cutoff, ALIVE_LIMIT)?;
 
     let changed_today: Vec<TodayFile> = {
         let since = ts - DAY;
@@ -84,6 +83,7 @@ pub fn snapshot(conn: &Connection, ts: i64) -> Result<Today> {
     Ok(Today {
         continue_cards,
         alive,
+        alive_more,
         changed_today,
         wake,
         apps: recent_apps,

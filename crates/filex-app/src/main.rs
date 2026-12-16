@@ -292,6 +292,7 @@ struct AppRowUI {
 struct TodayUI {
     continue_cards: Vec<ProjectCardUI>,
     alive: Vec<ProjectCardUI>,
+    alive_more: usize,
     changed: Vec<TodayFileUI>,
     wake: Vec<WakeCardUI>,
     apps: Vec<AppRowUI>,
@@ -598,6 +599,7 @@ fn load_today_snapshot() -> Result<TodayUI, String> {
     Ok(TodayUI {
         continue_cards: snap.continue_cards.into_iter().map(card_ui).collect(),
         alive: snap.alive.into_iter().map(card_ui).collect(),
+        alive_more: snap.alive_more,
         changed: snap
             .changed_today
             .into_iter()
@@ -2608,6 +2610,23 @@ impl Filex {
             );
         }
 
+        if today.alive_more > 0 {
+            col = col.child(
+                div()
+                    .id("today-alive-more")
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(rgb(0x8fc7ff))
+                    .child(format!("and {} more projects in Projects", today.alive_more))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                            this.set_screen(Screen::Projects, cx);
+                        }),
+                    ),
+            );
+        }
+
         // Changed today: the files touched in the last day.
         col = col.child(section_label("Changed today"));
         if today.changed.is_empty() {
@@ -3240,73 +3259,96 @@ impl Filex {
                 .into_any_element();
         }
 
-        let mut list = div()
-            .id("projects-list")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_5()
-            .overflow_y_scroll();
-        for (card_ix, card) in self.projects.iter().enumerate() {
-            let id = card.id;
-            list = list.child(
-                div()
-                    .id(("project", card_ix))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_4()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(CARD))
-                    .hover(|style| style.bg(rgb(0x1a1a22)))
-                    .child(
+        let cards = self.projects.clone();
+        let count = cards.len();
+        let list = uniform_list(
+            "projects-list",
+            count,
+            cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                let mut items = Vec::with_capacity(range.len());
+                for card_ix in range {
+                    let card = &cards[card_ix];
+                    let id = card.id;
+                    items.push(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().size_2().rounded_full().bg(rgb(card.accent)))
+                            .h(px(100.0))
+                            .px_4()
+                            .pt_2()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(FG))
-                                    .child(card.name.clone()),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x8a8a98))
-                                    .child(format!("{:.2}", card.score)),
+                                    .id(("project", card_ix))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .p_3()
+                                    .h_full()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .bg(rgb(CARD))
+                                    .hover(|style| style.bg(rgb(0x1a1a22)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(div().size_2().rounded_full().bg(rgb(card.accent)))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(FG))
+                                                    .child(card.name.clone()),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(0x8a8a98))
+                                                    .child(format!("{:.2}", card.score)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(DIM))
+                                            .child(card.root.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x7a7a88))
+                                            .child(format!(
+                                                "last alive {}  ·  {} files  ·  {} sessions",
+                                                card.last_alive, card.files, card.sessions
+                                            )),
+                                    )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(
+                                            move |this,
+                                                  _event: &gpui::MouseDownEvent,
+                                                  _window,
+                                                  cx| {
+                                                this.open_project(id);
+                                                cx.notify();
+                                            },
+                                        ),
+                                    ),
                             ),
-                    )
-                    .child(div().text_xs().text_color(rgb(DIM)).child(card.root.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x7a7a88))
-                            .child(format!(
-                                "last alive {}  ·  {} files  ·  {} sessions",
-                                card.last_alive, card.files, card.sessions
-                            )),
-                    )
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                            this.open_project(id);
-                            cx.notify();
-                        }),
-                    ),
-            );
-        }
+                    );
+                }
+                items
+            }),
+        )
+        .h_full();
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .size_full()
             .child(list)
             .into_any_element()
     }

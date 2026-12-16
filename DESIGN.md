@@ -296,7 +296,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms (W4) and 138–164 ms (16 Dec startup profile).
 12. [x] The speed guard: make, scan, search, watch, timeline, rank, scan --mft, gate (12 checks).
 13. [x] Clock: one background thread owns rank hourly, Wake weekly, nightly check and nightly prune.
-14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus re-run 16 Dec 2026 with the new scanner (cold scan 74.1–75.4 s, warm 14.7–16.7 s over two runs, 1,000,000 added, 0 missing; before the speed pass 553.4 s / 142.2 s; see §15.5); the scan's quadratic project lookup fixed to a root map and parent walk; MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
+14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus re-run 16 Dec 2026 with the new scanner (cold scan 74.1–75.4 s, warm 14.7–16.7 s over two runs, 1,000,000 added, 0 missing; before the speed pass 553.4 s / 142.2 s; see §15.5); the scan's quadratic project lookup fixed to a root map and parent walk; MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts. On 16 Dec search, rank and the app were run on the 1M index: search p50 97.73 / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k budgets; cold start 400–427 ms, warm open 267–281 ms and window memory 81–112 MB miss theirs; the Today Alive cap (20 cards) cut window memory from 746–763 MB.
 
 **v0.2 — the reach (W13–W17 in the roadmap)**
 - [x] Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
@@ -485,9 +485,17 @@ about twice the 100,000-file gate (74–75 µs cold against 37.8 µs; 14.7–16.
 warm against 8.6 µs). Part of that is a different corpus shape (20,000
 projects against 300) and a larger database; that gap was not profiled.
 "Cold" means an empty index with the page cache not flushed (warm from the
-corpus build or the earlier scan), not a cold disk. Search, rank, timeline,
-old-schema migration and the app on 1M are not measured; MFT remains unproven
-without Administrator. The full table is in `PERF.md`, "1,000,000-file scan".
+corpus build or the earlier scan), not a cold disk. On 16 December search, rank
+and the app were run on the same 1M index, while the PC ran 2.4–2.9 times
+slower than in the earlier scan (a re-scan took 216.15 s cold / 35.84 s warm):
+search p50 97.73 ms / p95 292.18 ms and the 30-query p95 59.48 ms miss the 100k
+budgets; rank took 34.06 s; the app took 400–427 ms cold and 267–281 ms warm,
+and its working set was 81–112 MB after the Today Alive band was capped at 20
+cards (before the cap Today drew all 19,994 alive projects and used 746–763 MB;
+100k control 62–70 MB). Search, cold start, warm open and window memory still
+miss at 1M on this PC. Timeline and old-schema migration on 1M are not measured;
+MFT remains unproven without Administrator. The full tables are in `PERF.md`,
+"1,000,000-file scan" and "1,000,000-file search, rank and app".
 
 ### 15.6 Toolchain
 
@@ -532,13 +540,13 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | One process. No helper processes, no browser engine | a second process costs more than every other saving together | done |
 | No IPC and no JSON between the engine and the window | a row becomes a `SharedString`; no serialise step at all | done |
 | Read once, before the window opens | a frame does no disk work; 0–1 ms empty DB, 12–14 ms on the 100k index after the startup profile | done (each screen reads when it opens, never in a frame; Today read once, not twice; the cold row read and migration run on one worker thread) |
-| Draw only the rows on screen | 100,000 rows cost the same memory as 18 | done (uniform_list on Today and Timeline) |
+| Draw only the rows on screen | 100,000 rows cost the same memory as 18 | done (uniform_list on Today, Timeline and Projects; the Today Alive band is capped at 20 cards with an "and N more" link) |
 | Free the GPU renderer when the window closes | the window holds about 60 MB; the tray should hold far less | done in W4: tray settles near 35 MB |
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
 | Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23 |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -548,11 +556,13 @@ Two things this project will not do, because they cost more than they save: a se
 
 The renderer floor was measured in W4: a closed window returns the tray to about 35 MB
 working set (40 MB budget). The window itself stays at 58–60 MB against a 90 MB
-budget. The open law is the one number that does not hold yet: warm reopen is
-118–155 ms in W4 and 138–164 ms in the 16 December startup profile against
-100 ms, because GPUI rebuilds the D3D11 device (94–102 ms alone) and then
-creates the window and renderer (46–59 ms). App data on the 100k index is now
-12–14 ms of that, down from two ~10 s Today reads.
+budget. The open law is still a miss: warm reopen is 118–155 ms in W4 and
+138–164 ms in the 16 December startup profile against 100 ms, because GPUI
+rebuilds the D3D11 device (94–102 ms alone) and then creates the window and
+renderer (46–59 ms). App data on the 100k index is now 12–14 ms of that, down
+from two ~10 s Today reads. On 16 Dec the 100k control measured 203–256 ms and
+the 1M index 267–281 ms warm (400–427 ms cold against 300 ms); window working
+set on 1M was 81–112 MB against 90 MB, 62.5–69.5 MB on the 100k control.
 
 ---
 
@@ -574,9 +584,14 @@ sign the MSI and test install, upgrade and uninstall on a clean VM; write 30
 real user queries and tune Rank against them; the embedding spike (decision for
 1.0 is no); Narrator and system text scale/contrast; battery, 4 GB laptop and
 two-machine gate runs; the ten-person beta; a second machine, CPU measurement
-and the signed release (three release gate runs on this PC pass 12 of 12 each;
-start, memory and journal were not re-run three times). One law is still a miss and several checks are not proven
-on a real desktop: warm reopen from the tray (138–164 ms against 100 ms after the startup profile; 118–155 ms in W4),
-scroll frames with a person scrolling, the MFT fast path (needs Administrator),
-a real full-disk snapshot run, and the 10,000-row duplicate view (no app view).
+and the signed release (seven release gate runs on this PC pass 12 of 12 each;
+start, memory and journal were not re-run three times). On the 1M index, search
+(p50 97.73 / p95 292.18 ms), the 30-query set (p95 59.48 ms), cold start
+(400–427 ms), warm open (267–281 ms) and window memory (81–112 MB against
+90 MB) miss their 100k budgets; the Today Alive cap (20 cards) cut 1M window
+memory from 746–763 MB. Several checks are not proven on a real desktop: warm
+reopen from the tray (138–164 ms against 100 ms after the startup profile;
+118–155 ms in W4; 267–281 ms on 1M), scroll frames with a person scrolling,
+the MFT fast path (needs Administrator), a real full-disk snapshot run, and the
+10,000-row duplicate view (no app view).
 The truth for every week is in `ROADMAP.md` and `PERF.md`.
