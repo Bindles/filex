@@ -372,7 +372,7 @@ pub fn scan_mft(
                 path,
                 size: meta.len() as i64,
                 mtime,
-                fid: format!("{:x}:{:x}", serial, fid),
+                fid: Some(format!("{:x}:{:x}", serial, fid)),
             });
         }
 

@@ -6,10 +6,10 @@
 
 use std::path::Path;
 
-/// Returns `Some("volume:index")` when the platform can give a stable id.
+/// Returns `Some("volume:index")` for an open file handle. The scan opens a
+/// file once for its bytes and its id, so no second open is needed.
 #[cfg(windows)]
-pub fn file_id(path: &Path) -> Option<String> {
-    use std::os::windows::fs::OpenOptionsExt;
+pub fn file_id_of(file: &std::fs::File) -> Option<String> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
@@ -39,14 +39,6 @@ pub fn file_id(path: &Path) -> Option<String> {
         ) -> i32;
     }
 
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-        .ok()?;
-
     let mut info = ByHandleFileInformation {
         attributes: 0,
         creation: FileTime { low: 0, high: 0 },
@@ -69,6 +61,27 @@ pub fn file_id(path: &Path) -> Option<String> {
 
     let index = ((info.index_high as u64) << 32) | info.index_low as u64;
     Some(format!("{:x}:{:x}", info.volume, index))
+}
+
+#[cfg(not(windows))]
+pub fn file_id_of(_file: &std::fs::File) -> Option<String> {
+    None
+}
+
+/// Returns `Some("volume:index")` when the platform can give a stable id.
+#[cfg(windows)]
+pub fn file_id(path: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    // Directories need this flag; files ignore it.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    file_id_of(&file)
 }
 
 #[cfg(not(windows))]

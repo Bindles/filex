@@ -25,21 +25,29 @@ const MARKERS: &[&str] = &[
     "anthropic",
 ];
 
+/// Looks for an agent output marker in the first 64 KB of bytes already read.
+/// The scan calls this on bytes it read for the hash and text, so it does not
+/// open every file a second time.
+pub fn signature_of_bytes(bytes: &[u8]) -> Option<String> {
+    let end = bytes.len().min(64 * 1024);
+    let text = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+    if MARKERS.iter().any(|marker| text.contains(marker)) {
+        Some(AGENT.to_string())
+    } else {
+        None
+    }
+}
+
 /// Reads up to 64 KB of the file and looks for an agent output marker.
 pub fn signature(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let read = file.read(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf[..read]).to_lowercase();
-    if MARKERS.iter().any(|marker| text.contains(marker)) {
-        Some(AGENT.to_string())
-    } else {
-        None
-    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(64 * 1024);
+    file.take(64 * 1024).read_to_end(&mut buf).ok()?;
+    signature_of_bytes(&buf)
 }
 
 /// How sure the label is: a named process is 1.0, a content signature is 0.7,
@@ -54,12 +62,26 @@ pub fn confidence(label: &str) -> f64 {
 
 /// Names the writer: the process when there is one (Filex and Explorer do not
 /// count as writers), else the content signature, else `unknown`.
-pub fn attribute(path: Option<&Path>, process: Option<&str>) -> String {
+fn process_label(process: Option<&str>) -> Option<String> {
     if let Some(process) = process {
         let process = process.trim().to_lowercase();
         if !process.is_empty() && process != "filex" && process != "explorer" {
-            return process;
+            return Some(process);
         }
+    }
+    None
+}
+
+/// Names the writer from a process and a content signature already computed.
+pub fn attribute_with(process: Option<&str>, signature: Option<String>) -> String {
+    process_label(process)
+        .or(signature)
+        .unwrap_or_else(|| UNKNOWN.to_string())
+}
+
+pub fn attribute(path: Option<&Path>, process: Option<&str>) -> String {
+    if let Some(process) = process_label(process) {
+        return process;
     }
     if let Some(path) = path {
         if let Some(signature) = signature(path) {

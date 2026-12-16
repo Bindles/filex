@@ -3,7 +3,7 @@
 //! "why this is here", writer confidence and majority writer.
 
 use filex_core::{
-    apps, backup, collections, crash, db, duplicates, foreground, projects, rank, timeline,
+    apps, backup, collections, crash, db, duplicates, foreground, index, projects, rank, timeline,
     update, wake, writer,
 };
 use rusqlite::{params, Connection};
@@ -170,6 +170,47 @@ fn crash_note_is_local_and_can_be_cleared() {
     assert!(note.contains("src/main.rs:10:5"));
     assert!(crash::clear(dir.path()));
     assert!(crash::read(dir.path()).is_none());
+}
+
+#[test]
+fn a_text_file_that_becomes_binary_leaves_the_search_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    let data = dir.path().join("data");
+    let text = root.join("note.md");
+    fs::write(&text, "alpha lantern\n").unwrap();
+    let mut conn = db::open_memory().unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+    assert_eq!(timeline::search(&conn, "alpha", 10).unwrap().len(), 1);
+
+    let binary = root.join("note.bin");
+    fs::rename(&text, &binary).unwrap();
+    fs::write(&binary, "alpha lantern and more\n").unwrap();
+    let report = index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+    assert_eq!(report.moved, 1);
+    assert_eq!(timeline::search(&conn, "alpha", 10).unwrap().len(), 0);
+}
+
+#[test]
+fn a_file_over_one_megabyte_is_hashed_and_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    let data = dir.path().join("data");
+    let mut content = b"omega needle\n".to_vec();
+    content.resize(2 * 1024 * 1024, b'x');
+    fs::write(root.join("big.txt"), &content).unwrap();
+    let mut conn = db::open_memory().unwrap();
+    index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
+    assert_eq!(timeline::search(&conn, "omega", 10).unwrap().len(), 1);
+    let (hash, size): (Option<String>, i64) = conn
+        .query_row("SELECT hash, size FROM files", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(size, 2 * 1024 * 1024);
+    assert_eq!(hash.map(|h| h.len()), Some(64));
 }
 
 #[test]

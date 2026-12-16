@@ -41,7 +41,7 @@
     <p>Every number has a budget in one file. A change that makes a number worse by more than 10% fails the gate. A budget can change only with a written reason.</p>
 
     <h2>Native, not a page</h2>
-    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 10.19 MB on disk, 58 to 60 MB open, 199 to 272 ms cold start on a quiet PC.</p>
+    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 10.21 MB on disk, 58 to 60 MB open, 199 to 272 ms cold start on a quiet PC.</p>
     <p>There is no second process and no second engine. Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget. Warm reopen from the tray is the one miss: 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device (94 to 102 ms alone).</p>
 
     <h2>How it compares</h2>

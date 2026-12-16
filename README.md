@@ -23,7 +23,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table is the tr
 | CLI `filexd` (37 commands) | works: scan, check, journal, catchup, watch, roots, exclude, setup, projects, apps, collections, duplicates, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, crash-note, update, export, import, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
 | GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); 199 ms cold start (W4 probe) |
 | Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets, a "why this is here" line on each result |
-| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.81 ms p95 over 100,000 events |
+| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.81 ms p95 over 100,000 events (latest 0.24 / 0.32 ms) |
 | Pause and Resume | works: tray items, `Ctrl+Shift+P` / `Ctrl+Shift+R`, a resume point (project, open files, one line), the Resume screen |
 | Undo | works: Undo control and `Ctrl+Z` for every ledger line; a delete comes back from the Recycle Bin first, then a saved copy, else a `no copy` line |
 | Inbox | works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once; shown on Today and the project card |
@@ -52,15 +52,15 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. This tabl
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 80.6 s cold / 9.4 s warm in the latest gate while other work loaded the PC |
-| Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing |
-| Search p50 / p95, 100,000 files | 8.3 ms / 17.1 ms in the latest gate under load; 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
-| Timeline page, 100,000 events | 0.26 ms p50, 0.81 ms p95 for 200 rows in the latest gate (earlier gates 0.14 / 0.16 ms; budget 8 ms) |
+| Scan 100,000 files | 4.1 s cold / 1.5 s warm in the latest gate (3.6 s / 1.3 s in the gate just before; 5.1 s / 1.2 s standalone; before the speed pass: 17.8 s cold on a quiet disk and 45 to 81 s under load, 9 to 14 s warm) |
+| Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing; not re-run after the speed pass |
+| Search p50 / p95, 100,000 files | 8.1 ms / 16.1 ms in the latest gate under load; 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
+| Timeline page, 100,000 events | 0.24 ms p50, 0.32 ms p95 for 200 rows in the latest gate (range 0.14 to 0.81 ms p95; budget 8 ms) |
 | Rank rescore, 100,000 files | 2.15 s, 100,300 rows |
 | Change on disk to ledger line | 1.7 ms in the final gate; 0.6 to 2.0 ms across runs |
 | Change journal read | 28.5M records/s |
-| Tests | 94 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 4.90 ms |
-| App on disk | 10.19 MB |
+| Tests | 96 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 8.49 ms in the latest run (4.64 ms just before) |
+| App on disk | 10.21 MB |
 | Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W24) |
 | Tray memory | 35 to 38 MB working set (14 MB private settled; W4 probe) |
 | Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |

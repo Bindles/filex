@@ -33,7 +33,7 @@ warm_open_to_first_frame_ms = 40
 # W6/W12 2026-12-16: keyset pages of 50 ordered by (score, last_seen, id). The final
 # query drives files_ranked(missing, score DESC, last_seen DESC, id DESC) and checks
 # FTS5 membership per row; files.score is kept by rank::rescore.
-# Latest gate (PC under load): p50 8.3 ms, p95 17.1 ms (earlier gates: 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
+# Latest gate (PC under load): p50 8.1 ms, p95 16.1 ms (earlier gates: 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
 # p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
 p50_ms = 20
 p95_ms = 50

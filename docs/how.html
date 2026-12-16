@@ -66,7 +66,7 @@
       <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
       <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
       <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
-      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 8.3 ms, p95 17.1 ms in the latest gate; 4.6 / 8.1 ms standalone with ranked scores, on 100,000 files.</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 8.1 ms, p95 16.1 ms in the latest gate; 4.6 / 8.1 ms standalone with ranked scores, on 100,000 files.</li>
     </ul>
     <p class="note">One law is still a miss: warm reopen from the tray takes 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device.</p>
 
