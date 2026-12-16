@@ -17,6 +17,8 @@ pub struct Hit {
     pub project: Option<String>,
     pub last_seen: i64,
     pub snippet: String,
+    /// One short line: why this result is here (same inputs as the score).
+    pub why: String,
 }
 
 /// Where the last page stopped: the keyset cursor on (score, last_seen, id).
@@ -135,6 +137,7 @@ pub fn search_page(
                 project,
                 last_seen,
                 snippet: String::new(),
+                why: String::new(),
             });
         }
     }
@@ -150,12 +153,16 @@ pub fn search_page(
             .map(|t| t.to_lowercase())
             .collect();
         let mut body = conn.prepare("SELECT body FROM files_fts WHERE rowid = ?1")?;
+        let now = crate::db::now();
+        let ids: Vec<i64> = hits.iter().map(|hit| hit.id).collect();
+        let whys = crate::rank::explain_many(conn, &ids, now).unwrap_or_default();
         for hit in &mut hits {
             let text: Option<String> = body
                 .query_row(params![hit.id], |r| r.get::<_, Option<String>>(0))
                 .ok()
                 .flatten();
             hit.snippet = make_snippet(text.as_deref().unwrap_or(""), &hit.path, &tokens);
+            hit.why = whys.get(&hit.id).cloned().unwrap_or_default();
         }
     }
 

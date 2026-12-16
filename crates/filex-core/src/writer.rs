@@ -42,6 +42,16 @@ pub fn signature(path: &Path) -> Option<String> {
     }
 }
 
+/// How sure the label is: a named process is 1.0, a content signature is 0.7,
+/// and an unknown writer is 0.3. Shown beside every writer label.
+pub fn confidence(label: &str) -> f64 {
+    match label.trim().to_lowercase().as_str() {
+        "" | "unknown" => 0.3,
+        "agent" => 0.7,
+        _ => 1.0,
+    }
+}
+
 /// Names the writer: the process when there is one (Filex and Explorer do not
 /// count as writers), else the content signature, else `unknown`.
 pub fn attribute(path: Option<&Path>, process: Option<&str>) -> String {

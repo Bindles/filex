@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         "watch" => parse(rest).and_then(|opts| cmd_watch(&opts)),
         "timeline" => parse(rest).and_then(|opts| cmd_timeline(&opts)),
         "rank" => parse(rest).and_then(|opts| cmd_rank(&opts)),
+        "queries" => parse(rest).and_then(|opts| cmd_queries(&opts)),
         "gate" => parse(rest).and_then(|opts| cmd_gate(&opts)),
         "help" | "--help" | "-h" => {
             help();
@@ -89,6 +90,7 @@ fn help() {
   watch [--files 4000]                      write a burst, read it back, time the ledger
   timeline [--pages 200]                    time keyset pages over 100,000 events
   rank                                      time a full rank rescore on the index
+  queries                                   run the 30-query set in bench/queries.json
   gate                                      measure, compare to the budgets, exit 1 on a miss
 
   --home <folder>      where the corpus and its index live (default: Filex data folder / bench)
@@ -630,6 +632,63 @@ fn cmd_search(opts: &Opts) -> Result<ExitCode> {
         search.hits as f64 / search.queries as f64
     );
     Ok(ExitCode::SUCCESS)
+}
+
+// ----------------------------------------------------------------- queries ---
+
+/// Runs the 30-query set in `bench/queries.json`. A result is sensible when
+/// the first hit shows the expected word in its path or snippet.
+fn cmd_queries(opts: &Opts) -> Result<ExitCode> {
+    opts.only(&["--home"])?;
+    let home = opts.home();
+    let db_file = home.join("scan.db");
+    if !db_file.exists() {
+        bail!("no index: run `filex-bench scan` first");
+    }
+    let conn = db::open(&db_file)?;
+    let text = std::fs::read_to_string("bench/queries.json").context("read bench/queries.json")?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(&text)?;
+    let mut sensible = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    let mut times: Vec<f64> = Vec::new();
+    for item in &list {
+        let q = item["query"].as_str().unwrap_or("");
+        let expect = item["expect"].as_str().unwrap_or("").to_lowercase();
+        let started = Instant::now();
+        let hits = timeline::search(&conn, q, 50)?;
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        let ok = hits
+            .first()
+            .map(|h| {
+                h.path.to_lowercase().contains(&expect)
+                    || h.snippet.to_lowercase().contains(&expect)
+            })
+            .unwrap_or(false);
+        if ok {
+            sensible += 1;
+        } else {
+            failures.push(q.to_string());
+        }
+    }
+    let total = list.len();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p95 = percentile(&times, 95.0);
+    println!(
+        "{}",
+        json!({
+            "measure": "queries",
+            "queries": total,
+            "sensible": sensible,
+            "p95_ms": round(p95, 2),
+            "failures": failures,
+        })
+    );
+    eprintln!("{sensible} of {total} queries gave a sensible first result; p95 {p95:.2} ms");
+    Ok(if sensible == total {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 // ------------------------------------------------------------------- watch ---

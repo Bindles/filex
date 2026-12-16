@@ -127,6 +127,22 @@ CREATE TABLE IF NOT EXISTS meta (
     value       TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS apps (
+    name        TEXT PRIMARY KEY,
+    first_run   INTEGER NOT NULL,
+    last_run    INTEGER NOT NULL,
+    runs        INTEGER NOT NULL DEFAULT 1,
+    title       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS collections (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    query       TEXT NOT NULL,
+    project_id  INTEGER,
+    created_at  INTEGER NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, body, tokenize='unicode61');
 "#;
 

@@ -171,6 +171,15 @@ pub struct ProjectSession {
     pub confidence: f64,
 }
 
+/// Files written by one tool, with its share and the label's confidence.
+#[derive(Debug, Clone)]
+pub struct WriterGroup {
+    pub writer: String,
+    pub files: usize,
+    pub share: f64,
+    pub confidence: f64,
+}
+
 /// Everything the Project screen shows for one project.
 #[derive(Debug, Clone)]
 pub struct ProjectView {
@@ -179,6 +188,10 @@ pub struct ProjectView {
     pub sessions: Vec<ProjectSession>,
     pub continue_files: Vec<String>,
     pub notes: Vec<String>,
+    /// Files grouped by their latest writer, largest group first.
+    pub writers: Vec<WriterGroup>,
+    /// Set when one tool wrote more than half of the project's files.
+    pub majority_writer: Option<WriterGroup>,
 }
 
 /// Every project, ranked: score, then the latest event, then the name.
@@ -286,11 +299,44 @@ pub fn view(conn: &Connection, project_id: i64) -> Result<Option<ProjectView>> {
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
+    // Group files by their latest writer. One tool over half the files is the
+    // project's majority writer; the label carries its confidence.
+    let writers: Vec<WriterGroup> = {
+        let mut stmt = conn.prepare(
+            "SELECT writer, COUNT(*) AS n FROM (
+                 SELECT f.id,
+                        (SELECT e.writer FROM events e
+                         WHERE e.file_id = f.id AND e.writer IS NOT NULL
+                         ORDER BY e.ts DESC, e.id DESC LIMIT 1) AS writer
+                 FROM files f WHERE f.project_id = ?1 AND f.missing = 0
+             ) WHERE writer IS NOT NULL
+             GROUP BY writer ORDER BY n DESC, writer ASC",
+        )?;
+        let total = card.files.max(1) as f64;
+        let rows = stmt.query_map(params![project_id], |r| {
+            let writer: String = r.get(0)?;
+            let count: i64 = r.get(1)?;
+            Ok(WriterGroup {
+                confidence: crate::writer::confidence(&writer),
+                writer,
+                files: count as usize,
+                share: count as f64 / total,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let majority_writer = writers
+        .iter()
+        .find(|group| group.share > 0.5)
+        .cloned();
+
     Ok(Some(ProjectView {
         card,
         files,
         sessions,
         continue_files,
         notes,
+        writers,
+        majority_writer,
     }))
 }

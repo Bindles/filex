@@ -1,0 +1,39 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Per-user MSI: installs under %LOCALAPPDATA%\Filex\bin, no admin rights. -->
+  <Package Name="Filex" Manufacturer="Filex" Version="0.1.0"
+           UpgradeCode="7C1D3E52-4B7A-4F0E-9A61-2D5B8C3F1A44" Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Filex is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Filex">
+        <Directory Id="BinFolder" Name="bin" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="Filex" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="BinFolder">
+      <Component Id="FilexExe" Guid="*">
+        <File Id="FilexExe" Source="..\target\release\Filex.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="FilexdExe" Guid="*">
+        <File Id="FilexdExe" Source="..\target\release\filexd.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcut" Directory="AppMenuFolder" Guid="*">
+      <Shortcut Id="FilexShortcut" Name="Filex" Target="[BinFolder]Filex.exe"
+                WorkingDirectory="BinFolder" />
+      <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\Filex" Name="installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Filex" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

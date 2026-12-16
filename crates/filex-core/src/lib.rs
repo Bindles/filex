@@ -3,9 +3,14 @@
 //! Nothing here moves, renames or deletes a file unless a caller asks for it
 //! in one named function (`ledger::undo_last`, `snapshots::restore`).
 
+pub mod apps;
+pub mod backup;
 pub mod check;
 pub mod clock;
+pub mod collections;
+pub mod crash;
 pub mod db;
+pub mod duplicates;
 pub mod fallback;
 pub mod foreground;
 pub mod fsid;
@@ -23,6 +28,7 @@ pub mod snapshots;
 pub mod timeline;
 pub mod today;
 pub mod undo;
+pub mod update;
 pub mod usn;
 pub mod wake;
 pub mod watch;

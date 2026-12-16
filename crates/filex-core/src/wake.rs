@@ -58,7 +58,9 @@ pub fn enroll(conn: &Connection, ts: i64) -> Result<usize> {
            AND f.path NOT IN (SELECT path FROM wake)",
         params![ts, cutoff],
     )?;
-    Ok(changed)
+    // An app unused for 30 days becomes a card too.
+    let apps = crate::apps::enroll_unused(conn, ts)?;
+    Ok(changed + apps)
 }
 
 /// The cards to show now. Five a week, no more.
@@ -72,7 +74,8 @@ pub fn due(conn: &Connection, ts: i64, limit: usize) -> Result<Vec<Card>> {
         "SELECT w.id, w.path, p.name, w.snoozes, w.reason,
                 COALESCE((SELECT MAX(e.ts) FROM events e
                           JOIN files f ON f.id = e.file_id
-                          WHERE f.path = w.path AND e.kind = 'open'), 0)
+                          WHERE f.path = w.path AND e.kind = 'open'),
+                         (SELECT a.last_run FROM apps a WHERE 'app:' || a.name = w.path), 0)
          FROM wake w
          LEFT JOIN files f ON f.path = w.path
          LEFT JOIN projects p ON p.id = f.project_id
@@ -173,7 +176,8 @@ fn cards_where(conn: &Connection, condition: &str, limit: usize) -> Result<Vec<C
         "SELECT w.id, w.path, p.name, w.snoozes, w.reason,
                 COALESCE((SELECT MAX(e.ts) FROM events e
                           JOIN files f ON f.id = e.file_id
-                          WHERE f.path = w.path AND e.kind = 'open'), 0)
+                          WHERE f.path = w.path AND e.kind = 'open'),
+                         (SELECT a.last_run FROM apps a WHERE 'app:' || a.name = w.path), 0)
          FROM wake w
          LEFT JOIN files f ON f.path = w.path
          LEFT JOIN projects p ON p.id = f.project_id

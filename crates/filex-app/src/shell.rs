@@ -502,6 +502,89 @@ fn remove_tray(hwnd: Handle) {
     }
 }
 
+extern "system" {
+    fn OpenClipboard(hwnd: Handle) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, mem: Handle) -> Handle;
+    fn CloseClipboard() -> i32;
+    fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
+    fn GlobalLock(mem: Handle) -> *mut c_void;
+    fn GlobalUnlock(mem: Handle) -> i32;
+    fn GetCurrentProcess() -> Handle;
+}
+
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[link(name = "psapi")]
+extern "system" {
+    fn GetProcessMemoryInfo(
+        process: Handle,
+        counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+/// Copies text to the Windows clipboard. Used by the crash-note button.
+pub fn copy_to_clipboard(text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let mem = GlobalAlloc(0x0002, bytes); // GMEM_MOVEABLE
+        if mem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(mem) as *mut u16;
+        if ptr.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(mem);
+        let ok = !SetClipboardData(13, mem).is_null(); // CF_UNICODETEXT
+        CloseClipboard();
+        ok
+    }
+}
+
+/// The working set of this process in MB, for the About speed panel.
+pub fn memory_mb() -> f64 {
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok == 0 {
+        0.0
+    } else {
+        counters.working_set_size as f64 / (1024.0 * 1024.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

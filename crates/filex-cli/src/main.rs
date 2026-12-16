@@ -4,8 +4,9 @@
 
 use anyhow::{Context, Result};
 use filex_core::{
-    check, clock, db, index, inbox, ledger, mft, palette, points, projects, rank, rescue, sessions,
-    snapshots, timeline, today, undo, usn, wake, watch, Result as FResult,
+    apps, backup, check, clock, collections, crash, db, duplicates, index, inbox, ledger, mft,
+    palette, points, projects, rank, rescue, sessions, snapshots, timeline, today, undo, update,
+    usn, wake, watch, Result as FResult,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -128,8 +129,9 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = args.first().map(|s| s.as_str()).unwrap_or("help");
     let rest = &args[1..];
-    let mut conn = open()?;
     let data = filex_core::data_dir();
+    crash::install_hook(data.clone());
+    let mut conn = open()?;
 
     match command {
         "scan" => {
@@ -548,6 +550,145 @@ fn main() -> Result<()> {
             }
         }
 
+        "apps" => {
+            let ts = db::now();
+            let list = if rest.iter().any(|arg| arg == "--unused") {
+                apps::unused(&conn, ts)?
+            } else {
+                apps::list(&conn, 30)?
+            };
+            if list.is_empty() {
+                println!("no apps seen yet");
+            }
+            for app in list {
+                println!(
+                    "{:<20} last run {}  runs {}  first {}",
+                    app.name,
+                    when(app.last_run),
+                    app.runs,
+                    when(app.first_run)
+                );
+            }
+        }
+
+        "collections" => match rest.first().map(String::as_str) {
+            None => {
+                let list = collections::list(&conn)?;
+                if list.is_empty() {
+                    println!("no collections yet; add one: filexd collections add <name> <query>");
+                }
+                for collection in list {
+                    println!("{:<20} {}", collection.name, collection.query);
+                }
+            }
+            Some("add") => {
+                let name = rest.get(1).context("usage: filexd collections add <name> <query>")?;
+                let query = rest.get(2..).unwrap_or(&[]).join(" ");
+                collections::add(&conn, name, &query, None, db::now())?;
+                println!("collection {name}: live set for {query:?}");
+            }
+            Some("show") => {
+                let name = rest.get(1).context("usage: filexd collections show <name>")?;
+                let hits = collections::resolve(&conn, name, 50)?;
+                if hits.is_empty() {
+                    println!("no files match {name} now");
+                }
+                for hit in hits {
+                    println!("{:.2}  {}", hit.score, hit.path);
+                }
+            }
+            Some("remove") => {
+                let name = rest.get(1).context("usage: filexd collections remove <name>")?;
+                if collections::remove(&conn, name)? {
+                    println!("removed {name}");
+                } else {
+                    println!("no collection named {name}");
+                }
+            }
+            Some(other) => anyhow::bail!("unknown collections command {other}; use: list, add, show, remove"),
+        },
+
+        "duplicates" => {
+            let limit: usize = rest.first().and_then(|n| n.parse().ok()).unwrap_or(20);
+            let (group_count, file_count) = duplicates::totals(&conn)?;
+            println!("{group_count} duplicate groups, {file_count} files; shown, never merged");
+            for group in duplicates::groups(&conn, limit)? {
+                let short = &group.hash[..group.hash.len().min(12)];
+                println!("{} bytes, {} copies, hash {}...", group.size, group.files.len(), short);
+                for file in group.files {
+                    println!("  {}", file.path);
+                }
+            }
+        },
+
+        "crash-note" => {
+            if rest.iter().any(|arg| arg == "--clear") {
+                if crash::clear(&data) {
+                    println!("crash note cleared");
+                } else {
+                    println!("no crash note");
+                }
+            } else {
+                match crash::read(&data) {
+                    Some(note) => println!("{note}"),
+                    None => println!("no crash note"),
+                }
+            }
+        }
+
+        "update" => {
+            let manifest_path = rest
+                .iter()
+                .position(|arg| arg == "--manifest")
+                .and_then(|at| rest.get(at + 1))
+                .context("usage: filexd update --manifest <file> --payload <file>")?;
+            let payload_path = rest
+                .iter()
+                .position(|arg| arg == "--payload")
+                .and_then(|at| rest.get(at + 1))
+                .context("usage: filexd update --manifest <file> --payload <file>")?;
+            let text = std::fs::read_to_string(manifest_path)
+                .with_context(|| format!("read {manifest_path}"))?;
+            let manifest = update::parse_manifest(&text)?;
+            let result = update::check(&manifest, Path::new(payload_path))?;
+            println!("version {}: {}", result.version, result.message);
+            if !manifest.notes.is_empty() {
+                println!("notes: {}", manifest.notes);
+            }
+            println!("source: {}", manifest.url);
+            if !result.hash_ok {
+                anyhow::bail!("update payload does not match the manifest");
+            }
+        }
+
+        "export" => {
+            let dest = rest.first().context("usage: filexd export <file>")?;
+            let bytes = backup::export(&conn, Path::new(dest))?;
+            println!("exported the whole index to {dest} ({bytes} bytes)");
+        }
+
+        "import" => {
+            let src = rest.first().context("usage: filexd import <file>")?;
+            drop(conn);
+            backup::import(Path::new(src), &db_path())?;
+            println!("imported {src}; the old index is kept beside it as .before-import");
+        }
+
+        "setup" => {
+            let folder = rest.first().context("usage: filexd setup <folder>")?;
+            let path = PathBuf::from(folder);
+            index::remember_root(&conn, &path)?;
+            println!("watching {}", path.display());
+            println!("we never move your files.");
+            println!("excluded by default: node_modules, target, dist, .git, AppData, $RECYCLE.BIN");
+            println!("change exclusions with: filexd exclude add <pattern>");
+            let report = index::scan(&mut conn, &path, &data, 4)?;
+            println!(
+                "scanned {} files: {} new, {} changed, {} moved, {} gone",
+                report.scanned, report.added, report.changed, report.moved, report.missing
+            );
+        }
+
         "timeline" => {
             let limit: usize = rest.first().and_then(|n| n.parse().ok()).unwrap_or(15);
             for session in sessions::recent(&conn, limit)? {
@@ -595,6 +736,9 @@ fn main() -> Result<()> {
             }
             for hit in page.hits {
                 println!("{:.2}  {}", hit.score, hit.path);
+                if !hit.why.is_empty() {
+                    println!("      why: {}", hit.why);
+                }
                 let snippet = plain_snippet(&hit.snippet);
                 if !snippet.is_empty() {
                     println!("      {snippet}");
@@ -734,6 +878,13 @@ fn main() -> Result<()> {
             }
             for card in &view.wake {
                 println!("  [{}]  {}", card.id, card.path.display());
+            }
+            println!("apps:");
+            if view.apps.is_empty() {
+                println!("  no apps seen yet");
+            }
+            for app in &view.apps {
+                println!("  {:<20} last run {}  runs {}", app.name, when(app.last_run), app.runs);
             }
         }
 
@@ -931,7 +1082,12 @@ fn main() -> Result<()> {
                                           the folders the watcher keeps\n\
                  exclude [add|remove <pattern>]\n\
                                           names a scan and the watcher skip\n\
+                 setup <folder>           first-run: watch a folder, show the promise and exclusions\n\
                  projects                 list projects\n\
+                 apps [--unused]          programs seen by the foreground watcher\n\
+                 collections [add|show|remove]\n\
+                                          saved live searches; never a copy\n\
+                 duplicates [n]           files with the same content hash; never merged\n\
                  timeline [n]             recent sessions\n\
                  resume [point id]        what was open at a pause point\n\
                  search <words>           search text and names\n\
@@ -947,6 +1103,11 @@ fn main() -> Result<()> {
                  pause [one line]         save this moment and one line of intent\n\
                  points                   saved moments\n\
                  undo                     undo the last ledger line\n\
+                 crash-note [--clear]     local crash note; no network\n\
+                 update --manifest <file> --payload <file>\n\
+                                          opt-in check: hash and signature, no download\n\
+                 export <file>            whole index in one file\n\
+                 import <file>            restore an exported index\n\
                  clock [--once] [--now TS]\n\
                                           periodic jobs: rank hourly, wake weekly, check and prune nightly\n\
                  log                      what happened lately\n\

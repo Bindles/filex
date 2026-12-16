@@ -110,6 +110,7 @@ struct FileRowUI {
     accent: u32,
     when: SharedString,
     snippet: SharedString,
+    why: SharedString,
 }
 
 #[derive(Clone)]
@@ -253,6 +254,8 @@ struct ProjectViewUI {
     sessions: Vec<SessionRowUI>,
     files: Vec<SharedString>,
     notes: Vec<SharedString>,
+    majority_writer: Option<SharedString>,
+    writers: Vec<SharedString>,
 }
 
 #[derive(Clone)]
@@ -279,11 +282,19 @@ struct WakeCardUI {
     snoozes: i64,
 }
 
+#[derive(Clone)]
+struct AppRowUI {
+    name: SharedString,
+    last_run: SharedString,
+    runs: i64,
+}
+
 struct TodayUI {
     continue_cards: Vec<ProjectCardUI>,
     alive: Vec<ProjectCardUI>,
     changed: Vec<TodayFileUI>,
     wake: Vec<WakeCardUI>,
+    apps: Vec<AppRowUI>,
 }
 
 #[derive(Clone)]
@@ -367,6 +378,13 @@ struct Filex {
     // W9: Today bands, the Wake strip and the Rescue screen.
     today: Option<TodayUI>,
     rescue: Option<RescueUI>,
+
+    // W14–W17: crash note, keys sheet and the About speed panel.
+    crash_note: Option<SharedString>,
+    keys_open: bool,
+    about_open: bool,
+    open_ms: u128,
+    about_mb: f64,
 }
 
 fn db_path() -> std::path::PathBuf {
@@ -506,6 +524,7 @@ fn hit_row(hit: timeline::Hit) -> FileRowUI {
         project: SharedString::from(project),
         when: SharedString::from(when(hit.last_seen)),
         snippet: SharedString::from(hit.snippet),
+        why: SharedString::from(hit.why),
     }
 }
 
@@ -564,6 +583,15 @@ fn load_today_snapshot() -> Option<TodayUI> {
             })
             .collect(),
         wake: snap.wake.into_iter().map(wake_card_ui).collect(),
+        apps: snap
+            .apps
+            .into_iter()
+            .map(|app| AppRowUI {
+                name: SharedString::from(app.name),
+                last_run: SharedString::from(when(app.last_run)),
+                runs: app.runs,
+            })
+            .collect(),
     })
 }
 
@@ -1109,6 +1137,27 @@ impl Filex {
                         .collect(),
                     files: view.files.into_iter().map(|f| SharedString::from(f.path)).collect(),
                     notes: view.notes.into_iter().map(SharedString::from).collect(),
+                    majority_writer: view.majority_writer.map(|group| {
+                        SharedString::from(format!(
+                            "Mostly written by {} ({} of {} files, {:.0}% sure)",
+                            group.writer,
+                            group.files,
+                            view.card.files,
+                            group.confidence * 100.0
+                        ))
+                    }),
+                    writers: view
+                        .writers
+                        .iter()
+                        .map(|group| {
+                            SharedString::from(format!(
+                                "{}: {} files ({:.0}% sure)",
+                                group.writer,
+                                group.files,
+                                group.confidence * 100.0
+                            ))
+                        })
+                        .collect(),
                 });
             }
             Some(Ok(None)) => {
@@ -1203,6 +1252,13 @@ impl Filex {
     fn open_palette(&mut self, cx: &mut Context<Self>) {
         self.palette = Some(PaletteState::new());
         self.refresh_palette(cx);
+    }
+
+    fn open_add_root(&mut self, cx: &mut Context<Self>) {
+        let mut p = PaletteState::new();
+        p.add_root = true;
+        self.palette = Some(p);
+        cx.notify();
     }
 
     fn refresh_palette(&mut self, cx: &mut Context<Self>) {
@@ -1379,6 +1435,17 @@ impl Filex {
 
     fn run_action(&mut self, key: &str, cx: &mut Context<Self>) {
         match key {
+            "action:keys" => {
+                self.palette = None;
+                self.keys_open = true;
+                cx.notify();
+            }
+            "action:about" => {
+                self.palette = None;
+                self.about_mb = shell::memory_mb();
+                self.about_open = true;
+                cx.notify();
+            }
             "action:add-root" | "add_root" => {
                 if let Some(p) = self.palette.as_mut() {
                     p.add_root = true;
@@ -1455,7 +1522,18 @@ impl Filex {
                     path.display(),
                     started.elapsed().as_millis()
                 );
-                self.status = Some(SharedString::from(format!("Watching {text}")));
+                // Index the folder in the background so the first search finds
+                // files without a second command.
+                let scan_path = path.clone();
+                std::thread::spawn(move || {
+                    if let Ok(mut conn) = db::open(&db_path()) {
+                        let data = filex_core::data_dir();
+                        let _ = index::scan(&mut conn, &scan_path, &data, 4);
+                    }
+                });
+                self.status = Some(SharedString::from(format!(
+                    "Watching {text} — scanning in the background"
+                )));
                 self.palette = None;
                 let (rows, total, roots) = load();
                 self.rows = rows;
@@ -1530,6 +1608,15 @@ impl Filex {
         let ctrl = ks.modifiers.control;
         let shift = ks.modifiers.shift;
         let alt = ks.modifiers.alt;
+
+        if self.keys_open || self.about_open {
+            if key == "escape" || key == "?" || ks.key_char.as_deref() == Some("?") {
+                self.keys_open = false;
+                self.about_open = false;
+                cx.notify();
+            }
+            return;
+        }
 
         if self.inbox_overlay.is_some() {
             match key.as_str() {
@@ -1643,6 +1730,11 @@ impl Filex {
             cx.notify();
             return;
         }
+        if !ctrl && !alt && (key == "?" || ks.key_char.as_deref() == Some("?")) {
+            self.keys_open = true;
+            cx.notify();
+            return;
+        }
         if !ctrl && !alt {
             match key.as_str() {
                 "1" => self.set_screen(Screen::Today, cx),
@@ -1719,7 +1811,13 @@ impl Filex {
                                 .text_color(rgb(0xd8d8e2))
                                 .child(file.path.clone()),
                         )
-                        .child(snippet_row(&file.snippet));
+                        .child(snippet_row(&file.snippet))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x7a7a88))
+                                .child(file.why.clone()),
+                        );
                     let right = div()
                         .flex()
                         .flex_col()
@@ -2168,12 +2266,60 @@ impl Filex {
         if self.roots.is_empty() && self.total == 0 {
             let mut block = div()
                 .p_6()
-                .text_sm()
-                .text_color(rgb(MUTED))
-                .child("No watched folders yet.");
+                .flex()
+                .flex_col()
+                .gap_3()
+                .max_w(px(560.0));
             block = block
-                .child(div().mt_2().child("Add one: filexd roots add <folder>"))
-                .child(div().mt_2().child("Or press Ctrl+K and choose Add folder."));
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(FG))
+                        .child("Welcome to Filex"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xd8d8e2))
+                        .child("We never move your files. Filex reads, remembers and asks."),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Choose a folder to watch. You can add more later."),
+                )
+                .child(
+                    div()
+                        .id("first-run-choose")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(rgb(ORANGE))
+                        .text_sm()
+                        .text_color(rgb(0x14141a))
+                        .child("Choose a folder...")
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                this.open_add_root(cx);
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x7a7a88))
+                        .child("Excluded by default: node_modules, target, dist, .git, AppData, $RECYCLE.BIN"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x7a7a88))
+                        .child("From the command line: filexd setup <folder>"),
+                );
             return block.into_any_element();
         }
         let Some(today) = &self.today else {
@@ -2393,6 +2539,34 @@ impl Filex {
         }
         for card in &today.wake {
             col = col.child(self.render_wake_card(card, cx));
+        }
+
+        // Apps: the small programs seen by the foreground watcher (W14).
+        col = col.child(section_label("Apps"));
+        if today.apps.is_empty() {
+            col = col.child(empty_line("No apps seen yet."));
+        }
+        for app in &today.apps {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .bg(rgb(CARD))
+                    .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(app.name.clone()))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8a8a98))
+                            .child(format!("last run {} · {} runs", app.last_run, app.runs)),
+                    ),
+            );
         }
 
         div()
@@ -2788,6 +2962,28 @@ impl Filex {
                         .text_color(rgb(MUTED))
                         .child(format!("Last alive: {}", view.last_alive)),
                 );
+            if let Some(line) = &view.majority_writer {
+                block = block.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(ORANGE))
+                        .child(line.clone()),
+                );
+            }
+            if !view.writers.is_empty() {
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(view.writers.iter().map(|line| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x7a7a88))
+                                .child(line.clone())
+                        })),
+                );
+            }
             if !view.continue_files.is_empty() {
                 block = block.child(section_label("Continue"));
                 for (file_ix, file) in view.continue_files.iter().enumerate() {
@@ -3083,10 +3279,127 @@ fn snippet_row(snippet: &str) -> impl IntoElement {
     row
 }
 
+impl Filex {
+    fn render_keys(&self) -> impl IntoElement {
+        let rows: Vec<AnyElement> = KEYS
+            .iter()
+            .map(|(key, what)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_4()
+                    .py_2()
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .text_xs()
+                            .text_color(rgb(ORANGE))
+                            .child(*key),
+                    )
+                    .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(*what))
+                    .into_any_element()
+            })
+            .collect();
+        let panel = div()
+            .flex()
+            .flex_col()
+            .w(px(520.0))
+            .mt(px(90.0))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(0x2c2c36))
+            .rounded_md()
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(FG))
+                    .child("Keys"),
+            )
+            .children(rows)
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(0x6a6a78))
+                    .child("Press ? or Escape to close."),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .bg(rgba(0x000000b8))
+            .child(panel)
+    }
+
+    fn render_about(&self) -> impl IntoElement {
+        let text = format!(
+            "Filex {}\nThis window uses {:.1} MB.\nOpened in {} ms.\nNo account, no network, no telemetry.",
+            env!("CARGO_PKG_VERSION"),
+            self.about_mb,
+            self.open_ms
+        );
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(460.0))
+            .mt(px(110.0))
+            .p_5()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(0x2c2c36))
+            .rounded_md()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(FG))
+                    .child("About speed"),
+            )
+            .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(text))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x6a6a78))
+                    .child("Press Escape to close."),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .bg(rgba(0x000000b8))
+            .child(panel)
+    }
+}
+
+const KEYS: &[(&str, &str)] = &[
+    ("Ctrl+K", "Search and palette"),
+    ("Ctrl+Z", "Undo the last ledger line"),
+    ("Ctrl+Shift+Space", "Inbox: one line from anywhere"),
+    ("Ctrl+Shift+P", "Pause: save this moment"),
+    ("Ctrl+Shift+R", "Resume the last moment"),
+    ("1-6", "Today, Timeline, Projects, Search, Rescue, Inbox"),
+    ("?", "This keys sheet"),
+    ("F8", "More search results"),
+    ("Esc", "Close a panel or overlay"),
+];
+
 impl Render for Filex {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.painted {
             self.painted = true;
+            self.open_ms = self.started.elapsed().as_millis();
             println!("first_render_ms={}", self.started.elapsed().as_millis());
             if let Some(warm) = self.warm_started {
                 println!("warm_first_render_ms={}", warm.elapsed().as_millis());
@@ -3275,6 +3588,58 @@ impl Render for Filex {
                     ),
             );
         }
+        if let Some(note) = self.crash_note.clone() {
+            let text = note.to_string();
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_5()
+                    .py_2()
+                    .bg(rgb(0x2a2418))
+                    .border_b_1()
+                    .border_color(rgb(0x5a4a2a))
+                    .text_xs()
+                    .text_color(rgb(0xffd28a))
+                    .child("Filex closed with a crash note. It stays on this PC.")
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("copy-crash-note")
+                            .cursor_pointer()
+                            .text_color(rgb(ORANGE))
+                            .child("Copy crash note")
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                    let ok = shell::copy_to_clipboard(&text);
+                                    this.status = Some(SharedString::from(if ok {
+                                        "Crash note copied."
+                                    } else {
+                                        "Could not copy the crash note."
+                                    }));
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("dismiss-crash-note")
+                            .cursor_pointer()
+                            .text_color(rgb(0x8fc7ff))
+                            .child("Dismiss")
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                    filex_core::crash::clear(&filex_core::data_dir());
+                                    this.crash_note = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            );
+        }
         root = root
             .child(main_row)
             .on_mouse_move(cx.listener(
@@ -3290,6 +3655,12 @@ impl Render for Filex {
         }
         if let Some(state) = self.inbox_overlay.clone() {
             root = root.child(self.render_inbox_overlay(&state));
+        }
+        if self.keys_open {
+            root = root.child(self.render_keys());
+        }
+        if self.about_open {
+            root = root.child(self.render_about());
         }
         root
     }
@@ -3468,6 +3839,11 @@ fn open_window(
                 watcher_off: false,
                 today: today_first,
                 rescue: None,
+                crash_note: filex_core::crash::read(&data_dir).map(SharedString::from),
+                keys_open: false,
+                about_open: false,
+                open_ms: 0,
+                about_mb: 0.0,
             });
             view.update(cx, |this, cx| {
                 if initial == Screen::Resume {
@@ -3556,6 +3932,7 @@ fn quit_from_shell(cx: &mut App) {
 fn main() {
     let started = Instant::now();
     let _ = PROCESS_START.set(started);
+    filex_core::crash::install_hook(filex_core::data_dir());
     // One instance per machine. A second launch asks the first for its window,
     // then exits without touching the index or starting another watcher.
     let Some(_instance) = shell::claim() else {

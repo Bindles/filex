@@ -1,6 +1,6 @@
 //! Today: three bands (Continue, Alive, Changed today) and the next Wake cards.
 
-use crate::{projects, wake};
+use crate::{apps, projects, wake};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
@@ -24,6 +24,8 @@ pub struct Today {
     pub alive: Vec<projects::ProjectCard>,
     pub changed_today: Vec<TodayFile>,
     pub wake: Vec<wake::Card>,
+    /// The small apps seen most recently (W14). A table, not a process.
+    pub apps: Vec<apps::AppRun>,
 }
 
 /// Reads what Today shows in one pass: the top six projects to continue, the
@@ -86,11 +88,13 @@ pub fn snapshot(conn: &Connection, ts: i64) -> Result<Today> {
     };
 
     let wake = wake::review(conn, ts)?.cards;
+    let recent_apps = apps::list(conn, 6)?;
 
     Ok(Today {
         continue_cards,
         alive,
         changed_today,
         wake,
+        apps: recent_apps,
     })
 }

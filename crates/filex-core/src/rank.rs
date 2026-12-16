@@ -1,6 +1,7 @@
 //! Rank: one number from 0 to 1 decides order. The person never sees it.
 
 use anyhow::Result;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 
@@ -127,6 +128,109 @@ pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
     }
 
     Ok(written)
+}
+
+fn explain_parts(
+    pinned: i64,
+    last_seen: i64,
+    project: Option<String>,
+    opens: i64,
+    last_change: Option<i64>,
+    ts: i64,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if pinned == 1 {
+        parts.push("pinned".to_string());
+    }
+    if opens > 0 {
+        parts.push(format!("opened {opens} time{} in 30 days", if opens == 1 { "" } else { "s" }));
+    }
+    if let Some(changed) = last_change {
+        let days = (ts - changed).max(0) / DAY;
+        parts.push(match days {
+            0 => "changed today".to_string(),
+            1 => "changed yesterday".to_string(),
+            n => format!("changed {n} days ago"),
+        });
+    } else if last_seen > 0 {
+        let days = (ts - last_seen).max(0) / DAY;
+        parts.push(match days {
+            0 => "seen today".to_string(),
+            1 => "seen yesterday".to_string(),
+            n => format!("seen {n} days ago"),
+        });
+    }
+    if let Some(name) = project {
+        parts.push(format!("in project {name}"));
+    }
+    if parts.is_empty() {
+        parts.push("in the index".to_string());
+    }
+    parts.join("; ")
+}
+
+/// "Why this is here": one short line from the same inputs as the score.
+/// Pinned, opens in the last 30 days, the last change, and the project.
+pub fn explain(conn: &Connection, file_id: i64, ts: i64) -> Result<String> {
+    let since_30 = ts - 30 * DAY;
+    let (pinned, last_seen, project): (i64, i64, Option<String>) = conn.query_row(
+        "SELECT f.pinned, f.last_seen, p.name FROM files f
+         LEFT JOIN projects p ON p.id = f.project_id WHERE f.id = ?1",
+        params![file_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let opens: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE file_id = ?1 AND kind = 'open' AND ts >= ?2",
+        params![file_id, since_30],
+        |r| r.get(0),
+    )?;
+    let last_change: Option<i64> = conn.query_row(
+        "SELECT MAX(ts) FROM events WHERE file_id = ?1 AND kind = 'write'",
+        params![file_id],
+        |r| r.get(0),
+    )?;
+    Ok(explain_parts(pinned, last_seen, project, opens, last_change, ts))
+}
+
+/// The same why lines for one page of hits in a single query. Search calls
+/// this once per page instead of three queries per hit.
+pub fn explain_many(conn: &Connection, ids: &[i64], ts: i64) -> Result<HashMap<i64, String>> {
+    let mut out = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let since_30 = ts - 30 * DAY;
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "SELECT f.id, f.pinned, f.last_seen, p.name,
+                (SELECT COUNT(*) FROM events e
+                 WHERE e.file_id = f.id AND e.kind = 'open' AND e.ts >= ?1),
+                (SELECT MAX(e.ts) FROM events e
+                 WHERE e.file_id = f.id AND e.kind = 'write')
+         FROM files f LEFT JOIN projects p ON p.id = f.project_id
+         WHERE f.id IN ({marks})"
+    );
+    let mut values: Vec<Value> = vec![Value::Integer(since_30)];
+    values.extend(ids.iter().map(|id| Value::Integer(*id)));
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, pinned, last_seen, project, opens, last_change) = row?;
+        out.insert(
+            id,
+            explain_parts(pinned, last_seen, project, opens, last_change, ts),
+        );
+    }
+    Ok(out)
 }
 
 /// The Continue list: projects, highest first.

@@ -225,6 +225,8 @@ pub fn record(
     if process.is_empty() || process == "filex" || title.trim().is_empty() {
         return Ok(None);
     }
+    // Every foreground sighting feeds the app table, even when no file matches.
+    crate::apps::record(conn, ts, &process, title)?;
     let Some((file_id, path, project_id)) = match_title(conn, title)? else {
         return Ok(None);
     };
