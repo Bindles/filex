@@ -53,7 +53,7 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. This tabl
 | Measure | Value |
 |---|---|
 | Scan 100,000 files | 3.8 s cold / 0.86 s warm in the latest gate (4.0 s / 0.9 s in the gate before; 5.1 s / 1.2 s standalone; before the speed pass: 17.8 s cold on a quiet disk and 45 to 81 s under load, 9 to 14 s warm) |
-| Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing; not re-run after the speed pass |
+| Scan 1,000,000 files in 20,000 projects | 74.1–75.4 s cold (1.2–1.3 min); 14.7–16.7 s warm over two runs with the new scanner; 1,000,000 added, 0 missing; page cache not flushed; before the speed pass 553.4 s (9.2 min) cold, 142.2 s warm |
 | Search p50 / p95, 100,000 files | 4.7 ms / 8.0 ms in the latest gate on a quiet PC (8.1 / 16.1 ms in earlier gates under load); 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
 | Timeline page, 100,000 events | 0.14 ms p50, 0.19 ms p95 for 200 rows in the latest gate (range 0.14 to 0.81 ms p95; budget 8 ms) |
 | Rank rescore, 100,000 files | 2.15 s, 100,300 rows |

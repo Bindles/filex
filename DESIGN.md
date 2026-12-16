@@ -296,7 +296,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms (W4) and 138–164 ms (16 Dec startup profile).
 12. [x] The speed guard: make, scan, search, watch, timeline, rank, scan --mft, gate (12 checks).
 13. [x] Clock: one background thread owns rank hourly, Wake weekly, nightly check and nightly prune.
-14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus measured (cold scan 553.4 s, warm 142.2 s, 0 missing; the scan's quadratic project lookup fixed to a root map and parent walk); MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
+14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus re-run 16 Dec 2026 with the new scanner (cold scan 74.1–75.4 s, warm 14.7–16.7 s over two runs, 1,000,000 added, 0 missing; before the speed pass 553.4 s / 142.2 s; see §15.5); the scan's quadratic project lookup fixed to a root map and parent walk; MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
 
 **v0.2 — the reach (W13–W17 in the roadmap)**
 - [x] Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
@@ -472,11 +472,27 @@ The price is weeks of shell work that Tauri gives free. We accept the price. We 
 
 The ecosystem is bigger than it was in mid 2026, so the price is lower than first thought: `gpui-component` has 60+ styled widgets and over a million downloads, and `gpui-tray`, `gpui-base` and `gpui-motion` already exist. The gap is narrow now. It is the hotkey hop and the toast identity that nobody has covered well.
 
-### 15.5 Toolchain
+### 15.5 Scale check — one million files
+
+The new scanner was re-run on 16 December 2026 on the 1,000,000-file corpus in
+20,000 projects (`filex-bench scan`, two runs, same PC): cold 74.1–75.4 s
+(1,000,000 added, 0 missing) and warm 14.7–16.7 s (0 changed), against
+553.4 s / 142.2 s before the speed pass (earlier W12 run, not a same-session
+A/B). Cold is 7.3–7.5 times faster and sits far inside the 30-minute walk
+check; warm is 8.5–9.7 times faster. The gain is not linear: per file it costs
+about twice the 100,000-file gate (74–75 µs cold against 37.8 µs; 14.7–16.7 µs
+warm against 8.6 µs). Part of that is a different corpus shape (20,000
+projects against 300) and a larger database; that gap was not profiled.
+"Cold" means an empty index with the page cache not flushed (warm from the
+corpus build or the earlier scan), not a cold disk. Search, rank, timeline,
+old-schema migration and the app on 1M are not measured; MFT remains unproven
+without Administrator. The full table is in `PERF.md`, "1,000,000-file scan".
+
+### 15.6 Toolchain
 
 gpui 0.3.0 needs Rust 1.100 or newer. Tested here on 14 December 2026: the PC had 1.97.1, and the build failed in `gpui-macros` with `E0658 trim_prefix_suffix`. After `rustup update stable` (1.100.1) the build passes. The project pins the version in `rust-toolchain.toml`, so every build uses the same one.
 
-### 15.6 The escape hatch
+### 15.7 The escape hatch
 
 `filex-core` has no UI code. If GPUI fails us, the window can be rebuilt in Tauri without touching the index, the ranking, the ledger or the Wake queue. That is why the engine stays free of UI types.
 

@@ -22,7 +22,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W9 | 2026-12-16 | — | — | — | — | — | — | Today, Wake review, Rescue; gate 2: six screens met, Wake rules tested, search p95 met; 60 fps scroll and window memory not re-measured |
 | W10 | 2026-12-16 | — | — | — | — | — | — | foreground watcher, estimated sessions, writer labels; `filex-bench rank` 2,150 ms release over 100,000 files (3,835 ms debug earlier; 100,300 rows) |
 | W11 | 2026-12-16 | — | — | — | — | — | — | four catch-up paths and long absence, nightly disk-versus-index report, crash test: 10 kills, 10 clean restarts, 0 corrupt reads, 2.8 s |
-| W12 | 2026-12-16 | — (not re-measured) | — (not re-measured) | — (not re-measured) | 9.5 ms p50 / 16.7 ms p95 | 57.4 s cold (100,000 files, gate under load); 553.4 s cold / 142.2 s warm (1,000,000 files) | 10.06 MB | gate 12 of 12; MFT fast path built but needs Administrator (error 5 here); search and scan fixes; see W5–W12 detail |
+| W12 | 2026-12-16 | — (not re-measured) | — (not re-measured) | — (not re-measured) | 9.5 ms p50 / 16.7 ms p95 | 57.4 s cold (100,000 files, gate under load); 553.4 s cold / 142.2 s warm (1,000,000 files, before the speed pass) | 10.06 MB | gate 12 of 12; MFT fast path built but needs Administrator (error 5 here); search and scan fixes; see W5–W12 detail |
 | W13 | 2026-12-16 | — | — | — | — | — | — | built early with W11–W12: 2% snapshot budget (20 GB cap), oldest-first prune with 7-day keep, `no_copy` line, restore preview, nightly prune on the clock; tests pass; no real full-disk run |
 | W14 | 2026-12-16 | — | — | — | — | — | — | apps table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; two-day idle memory/CPU check not measured |
 | W15 | 2026-12-16 | — | — | — | — | — | — | live collections and duplicate groups in core and CLI; no app view for duplicates; 10,000-row scroll check not measured |
@@ -38,6 +38,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W25 | — | — | — | — | — | — | — | not done: ten-person beta |
 | W26 | 2026-12-16 | — | — | — | — | — | — | About speed panel built; three-run release measurements, two-machine gate, signing and publish not done |
 | Startup | 2026-12-16 | 295–301 ms empty DB; 292–300 ms on the 100,000-file index (0.30 s; was 10.0–10.7 s to the window) | — (not re-measured) | — (not re-measured) | 4.7 ms p50 / 8.0 ms p95 (latest gate, quiet PC) | 3.78 s cold / 0.86 s warm (latest gate) | 10.22 MB | startup profile: five indexes, early-stop Today query, one Today read, cold row load and migration on one worker thread; warm open 138–164 ms, still misses 100 / 40 ms (see Startup profile) |
+| Scan 1M | 2026-12-16 | — | — | — | — | 3.78 s cold / 0.86 s warm (100k gate) | 10.22 MB | 1M scan re-run with the new scanner: 74.1–75.4 s cold / 14.7–16.7 s warm over two runs; 1,000,000 added, 0 missing; 7.3–7.5x faster cold and 8.5–9.7x faster warm than 553.4 s / 142.2 s before the speed pass; see 1,000,000-file scan |
 
 ## W0 detail — 14 December 2026
 
@@ -191,9 +192,9 @@ file corpus in 300 projects; every gate number below comes from one run of
 | Crash test | 10 kills across scan, write and checkpoint; 10 clean restarts, `PRAGMA integrity_check = ok`, 0 corrupt reads; 2.83 s | `cargo test -p filex-cli --test crash` |
 | Rank rescore, 100,000 files | 2,150 ms release, 100,300 rows (3,835 ms in a debug build earlier) | `filex-bench rank` with real scores; search stays at 4.6 / 7.9 ms after it |
 | 1,000,000 files, 20,000 projects corpus | built in 356.8 s | `filex-bench make --files 1000000 --projects 20000` |
-| 1M cold scan, empty index | 553.4 s (9.2 min), 1,000,000 added, 0 changed/moved/missing | `filex-bench scan` |
-| 1M warm scan, no change | 142.2 s (2.4 min), 0 changed | same |
-| 1M search and rank | not measured; the old `scan --mft` bug removed the 1M index before those commands ran | — |
+| 1M cold scan, empty index (before the speed pass) | 553.4 s (9.2 min), 1,000,000 added, 0 changed/moved/missing | `filex-bench scan` |
+| 1M warm scan, no change (before the speed pass) | 142.2 s (2.4 min), 0 changed | same |
+| 1M search and rank | not measured at 1M; the old `scan --mft` bug removed the 1M index before those commands ran. The re-run produced a 1M index, but search, rank, timeline and the app were still not run on it | — |
 | MFT fast path | `filexd scan --mft` and `filex-bench scan --mft` stop with Windows error 5 (access denied: needs Administrator) | CLI and bench on this account |
 | Window, tray, warm open, cold start | not re-measured in this block; W4 probe values above stand | — |
 
@@ -201,7 +202,7 @@ Five facts from this block:
 
 1. **Search missed, and the fix is the query shape.** W6 ordered the FTS5 match with `snippet()` over every match: 367 ms p50 and 568 ms p95, far over 20 / 50 ms. Moving the snippet to the 50 page rows in Rust gave 21.4 ms; dropping path and size from the sorter gave 15.1 ms p50 / 23.0 ms p95 in the quiet 03:10 gate run. That was still fragile on this shared PC: under other work (a Rust compile, Node servers, Windows Indexer) gates measured 25 to 33 ms p50. A covering index `files_order(id, missing, last_seen)` helped (16.4 vs 25.9 ms in a probe) but the sorter still had to visit every match. The final query drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and checks FTS5 membership per row (`f.id IN (SELECT rowid FROM files_fts WHERE MATCH ?)`): the planner materialises the matches once, walks the index in order, and stops at 50 hits. That needed a `score` column on `files`, kept in step by `rank::rescore` (one bulk `UPDATE` at the end) and filled from `rank` when an older database is opened. `files_order` is dropped. Standalone: 4.3–4.6 ms p50, 7.6–7.9 ms p95, both with all scores 0 and after a real 100,000-file rescore; the 12-check gate under load measured 9.5 ms p50 / 16.7 ms p95. A `prepare_cached` trial measured slower on this join and was reverted to a fresh prepare.
 2. **Timeline keyset pages are cheap.** One page of 200 rows over 100,000 events takes 0.18 to 0.27 ms p95 across quiet and loaded runs and repeats no row. The 60 fps scroll claim still needs a person scrolling: the app has the frame counter wired, and no interactive scroll run was done.
-3. **One million files finish inside the walk check.** The 1M corpus in 20,000 projects took 356.8 s to build. The first 1M cold scan was stopped after 16 minutes: every file was checked against all 20,000 project roots, a quadratic loop. `scan_files` now uses one root map and walks the file's parents (a few hash lookups), and the cold scan finished in 553.4 s (9.2 min) with 1,000,000 added and 0 missing; the warm scan took 142.2 s. That is inside the 30 min walk check in `ROADMAP.md`; the under-3-min MFT check is unproven on this account.
+3. **One million files finish inside the walk check (before the speed pass).** The 1M corpus in 20,000 projects took 356.8 s to build. The first 1M cold scan was stopped after 16 minutes: every file was checked against all 20,000 project roots, a quadratic loop. `scan_files` now uses one root map and walks the file's parents (a few hash lookups), and the cold scan finished in 553.4 s (9.2 min) with 1,000,000 added and 0 missing; the warm scan took 142.2 s. That is inside the 30 min walk check in `ROADMAP.md`; the under-3-min MFT check is unproven on this account.
 4. **The MFT fast path is built, not proven here.** The parser, path resolution and `scan --mft` path are unit-tested on synthetic pages. The ioctl opens the volume only with read access, so on this standard account it fails cleanly with error 5 and the plain walk stays the default. `filex-bench scan --mft` also removed `scan.db` before it checked availability; fixed to check first. That old bug removed the 1M index before the 1M search and rank runs, so those two numbers are not measured at 1M.
 5. **The crash test is short and real.** A hidden `filexd crash-probe` loops a real scan, a real transaction write, or a real checkpoint, and the test kills it ten times after `ready`, then opens the database and reads every table. No corrupt read in ten runs.
 
@@ -222,6 +223,8 @@ and speed work).
 | Timeline, 100,000 events | p50 0.14 ms, p95 0.19 ms, max 0.24 ms, 0 duplicates in the latest gate (earlier gates 0.15 / 0.20 / 0.34 ms, 0.24 / 0.32 / 0.92 ms, 0.24 / 0.35 / 2.27 ms, 0.26 / 0.81 / 2.46 ms, 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
 | `Filex.exe` on disk | 10.22 MB (budget 12 MB) | gate |
 | 30-query set | 30 of 30 sensible first results, p95 5.01 ms in the latest run (5.16 ms, 8.49 ms and 4.64 ms in earlier runs) | `filex-bench queries` |
+| 1M cold scan, empty index | 74.1 s and 75.4 s over two runs, 1,000,000 added, 0 changed/moved/missing (before the speed pass: 553.4 s) | `filex-bench scan`, separate 1M corpus |
+| 1M warm scan, no change | 14.7 s and 16.7 s over two runs, 0 changed (before the speed pass: 142.2 s) | same |
 | CLI smoke | setup, scan, search with why line, collections add/show, duplicates (1 group, 2 files), crash-note, export/import, today apps band, update manifest check (hash matches, no trusted signature), apps | temp folder, release `filexd.exe` |
 
 Facts from this block:
@@ -232,7 +235,7 @@ Facts from this block:
 4. **Fewer scans in the background.** The foreground title match now asks the FTS5 index for path tokens that start with a title word instead of `LIKE` over every path, so a tick does not read 100,000 paths. Duplicate groups use the `files_hash` index and one query for all groups on the page. Neither change was timed on its own; both remove a full scan from a path that runs on a timer or on a view open.
 5. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
 6. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
-7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Gate after the review fixes: 4.08 s / 1.50 s; latest gate after the startup profile: 3.78 s / 0.86 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was not re-run after this change; the old 553.4 s cold / 142.2 s warm stay as the pre-change numbers. Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
+7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Gate after the review fixes: 4.08 s / 1.50 s; latest gate after the startup profile: 3.78 s / 0.86 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was re-run with the new scanner: 74.1–75.4 s cold and 14.7–16.7 s warm over two runs (old: 553.4 s / 142.2 s); see "1,000,000-file scan". Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
 
 ## Startup profile — 16 December 2026
 
@@ -317,6 +320,40 @@ were not measured separately. The 100k index is the synthetic bench corpus;
 a real database with fewer events will do less work. `FILEX_TIMING=1` gives
 the same marks for another database.
 
+## 1,000,000-file scan — 16 December 2026
+
+Machine: this PC, Windows 11 26H2, release build (rustc 1.100.1). Corpus:
+`filex-bench make --files 1000000 --projects 20000`, built in 259.1 s at
+`%LOCALAPPDATA%\Filex\bench1m`, a separate folder so the 100,000-file gate
+corpus stayed intact. Command: `filex-bench scan --home %LOCALAPPDATA%\Filex\bench1m`,
+two full runs on the same day. "Cold" means an empty index; the OS page cache
+was not flushed (the first cold run followed the corpus build, and the second
+followed a warm scan). "Warm" means a second scan straight after the cold run
+with no file changes.
+
+| Measure | Before the speed pass | After (two runs) | How |
+|---|---|---|---|
+| 1M cold scan, empty index | 553.4 s (9.2 min), 1,000,000 added, 0 missing | 74.1 s and 75.4 s (about 1.25 min), 1,000,000 added, 0 missing | `filex-bench scan` |
+| 1M warm scan, no change | 142.2 s (2.4 min), 0 changed | 14.7 s and 16.7 s, 0 changed | same |
+
+The speed holds at scale, but it is not linear. Cold is 7.3–7.5 times faster
+and warm 8.5–9.7 times faster than the old scanner on the same corpus shape.
+The old column is the earlier W12 run on that corpus shape, not a same-session
+A/B; the new scanner was re-run twice today.
+The walk check is 30 min, so 74–75 s sits far inside it. Per file, the new
+scanner costs about twice the 100,000-file gate time: 74–75 µs cold against
+37.8 µs (3.78 s / 100,000), and 14.7–16.7 µs warm against 8.6 µs (0.86 s /
+100,000). Part of that gap is a different corpus shape: 20,000 projects
+instead of 300, so the project lookup and the database are larger. That cause
+was not profiled. The under-3-minute MFT check is still unproven (needs
+Administrator).
+
+Not measured: a cold disk after a reboot (the corpus build left the page cache
+warm); a second machine; search, rank, timeline or the app on the 1M index;
+migration of an old-schema 1M index; write cost and size of the new indexes at
+1M; MFT scan (error 5 on this account). One PC, two runs, no budget number
+changed.
+
 ## Budget changes
 
 Every change to a budget needs an entry here, with a reason.
@@ -332,6 +369,7 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-16: no number changed in the polish pass. Latest gate after the audit fixes: 12 checks, 0 failed (search p50 8.3 ms / p95 17.1 ms; timeline p95 0.81 ms; binary 10.19 MB; scan cold 80.6 s under load). The 30-query synthetic set: 30 of 30, p95 4.90 ms. No budget number changed.
 - 2026-12-16: no number changed in the speed pass. Gate after review fixes: 12 checks, 0 failed (scan cold 4.08 s, warm 1.50 s; search p50 8.1 ms / p95 16.1 ms; timeline p95 0.32 ms; binary 10.21 MB). The 30-query synthetic set: 30 of 30, p95 8.49 ms (4.64 ms just before).
 - 2026-12-16: no number changed in the startup profile. Latest gate: 12 checks, 0 failed (scan cold 3.78 s, warm 0.86 s; search p50 4.7 ms / p95 8.0 ms; timeline p95 0.19 ms; binary 10.22 MB). The 30-query set: 30 of 30, p95 5.01 ms. Tests 98 pass. Warm open still misses its 100 ms and 40 ms budgets (138–164 ms across an empty DB and the 100k index); see Startup profile. No budget number changed.
+- 2026-12-16: no number changed in the 1,000,000-file scan re-run. Latest gate remains 12 checks, 0 failed. 1M cold scan 74.1–75.4 s and warm 14.7–16.7 s over two runs (before the speed pass 553.4 s / 142.2 s), 1,000,000 added, 0 missing. No budget number changed.
 - 2026-12-16: no number changed in a quiet re-run after the speed and polish commits (same release binaries). Gate: 12 checks, 0 failed (scan cold 8.19 s, warm 1.44 s; search p50 8.6 ms / p95 15.9 ms; timeline p95 0.44 ms; watch 0 lost; binary 10.21 MB). No budget number changed.
 - 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.
