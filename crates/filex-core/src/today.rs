@@ -44,44 +44,35 @@ pub fn snapshot(conn: &Connection, ts: i64) -> Result<Today> {
 
     let changed_today: Vec<TodayFile> = {
         let since = ts - DAY;
+        // events_seen holds rows in (ts DESC, path ASC) order, so the newest
+        // row for a path comes first and the scan stops after 20 paths. The
+        // old GROUP BY read every event in the last day and built a temp tree.
         let mut stmt = conn.prepare(
-            "SELECT e.path,
-                    COALESCE(e.project_id, f.project_id),
-                    e.kind, MAX(e.ts) AS ts
-             FROM events e
+            "SELECT e.path, p.name, e.kind, e.ts
+             FROM events e INDEXED BY events_seen
              LEFT JOIN files f ON f.path = e.path
+             LEFT JOIN projects p ON p.id = COALESCE(e.project_id, f.project_id)
              WHERE e.ts >= ?1
                AND e.path IS NOT NULL
                AND e.kind IN ('write', 'create', 'move', 'rename', 'delete', 'missing')
-             GROUP BY e.path
-             ORDER BY ts DESC, e.path ASC
-             LIMIT ?2",
+             ORDER BY e.ts DESC, e.path ASC",
         )?;
-        let rows = stmt.query_map(params![since, CHANGED_LIMIT as i64], |row| {
-            let project_id: Option<i64> = row.get(1)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                project_id,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
+        let mut rows = stmt.query(params![since])?;
+        let mut seen = HashSet::new();
         let mut list = Vec::new();
-        for row in rows {
-            let (path, project_id, kind, ts) = row?;
-            let project = match project_id {
-                Some(id) => conn
-                    .query_row("SELECT name FROM projects WHERE id = ?1", params![id], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .ok(),
-                None => None,
+        while list.len() < CHANGED_LIMIT {
+            let Some(row) = rows.next()? else {
+                break;
             };
+            let path: String = row.get(0)?;
+            if !seen.insert(path.clone()) {
+                continue;
+            }
             list.push(TodayFile {
                 path,
-                project,
-                kind,
-                ts,
+                project: row.get(1)?,
+                kind: row.get(2)?,
+                ts: row.get(3)?,
             });
         }
         list

@@ -62,13 +62,13 @@
       <li>The index is read before the window opens. A frame does no disk work.</li>
       <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
       <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget.</li>
-      <li>The timeline pages with keyset cursors: 0.14 to 0.81 ms p95 in the final gates for a 200-event page over 100,000 events.</li>
+      <li>The timeline pages with keyset cursors: 0.14 to 0.81 ms p95 in the gates for a 200-event page over 100,000 events (0.19 ms p95 in the latest gate).</li>
       <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
       <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
       <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
-      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 8.1 ms, p95 16.1 ms in the latest gate; 4.6 / 8.1 ms standalone with ranked scores, on 100,000 files.</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 4.7 ms, p95 8.0 ms in the latest gate; 4.6 / 8.1 ms standalone with ranked scores, on 100,000 files.</li>
     </ul>
-    <p class="note">One law is still a miss: warm reopen from the tray takes 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device.</p>
+    <p class="note">One law is still a miss: warm reopen from the tray takes 138 to 164 ms against the 100 ms target (118 to 155 ms in W4), because GPUI rebuilds the D3D11 device and the window renderer. The app's own data read is 12 to 14 ms; the rest is the GPU floor.</p>
 
     <h2>Run it today</h2>
     <pre><code>cargo build --release

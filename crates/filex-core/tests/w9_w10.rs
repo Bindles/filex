@@ -72,6 +72,96 @@ fn today_shows_continue_alive_changed_and_wake() {
 }
 
 #[test]
+fn today_changed_shows_each_path_once_newest_first() {
+    let conn = db::open_memory().unwrap();
+    let ts = 2_000_000_000i64;
+    conn.execute(
+        "INSERT INTO projects(id, name, root, created_at) VALUES (1, 'p', 'C:/p', 0)",
+        [],
+    )
+    .unwrap();
+    for n in 0..25 {
+        let path = format!("C:/p/f{n:02}.md");
+        // f00 gets its project from the file row; its events carry no project.
+        let project = if n == 0 { Some(1) } else { None };
+        let id = insert_file(&conn, &path, project, ts - 60);
+        insert_event(&conn, ts, "write", "test", Some(id), None, &path);
+    }
+    // f00 has older change events (included in the filter) and a newer delete.
+    // The dedupe step must skip the older writes and keep the delete once.
+    insert_event(&conn, ts - 50, "write", "test", None, None, "C:/p/f00.md");
+    insert_event(&conn, ts + 1, "write", "test", None, None, "C:/p/f00.md");
+    insert_event(&conn, ts + 5, "delete", "test", None, None, "C:/p/f00.md");
+
+    let page = today::snapshot(&conn, ts + 10).unwrap();
+    assert_eq!(page.changed_today.len(), 20, "twenty paths at most");
+    assert_eq!(page.changed_today[0].path, "C:/p/f00.md");
+    assert_eq!(page.changed_today[0].kind, "delete", "the newest event wins");
+    assert_eq!(page.changed_today[0].ts, ts + 5);
+    assert_eq!(
+        page.changed_today[0].project.as_deref(),
+        Some("p"),
+        "the project falls back to the file row"
+    );
+    let unique: std::collections::HashSet<&str> = page
+        .changed_today
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(unique.len(), 20, "a path appears only once");
+    assert_eq!(page.changed_today[1].path, "C:/p/f01.md");
+    assert_eq!(page.changed_today[1].ts, ts);
+}
+
+#[test]
+fn an_old_database_gets_the_today_indexes_on_open() {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    conn.execute_batch(
+        "DROP INDEX events_project;
+         DROP INDEX events_seen;
+         DROP INDEX files_project_missing;
+         DROP INDEX files_missing_seen;
+         DROP INDEX sessions_project;
+         CREATE INDEX files_project ON files(project_id);
+         CREATE INDEX files_missing ON files(missing);",
+    )
+    .unwrap();
+    let count = |names: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ({names})"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        count("'events_project','events_seen','files_project_missing','files_missing_seen','sessions_project'"),
+        0
+    );
+
+    db::init(&conn).unwrap();
+    assert_eq!(
+        count("'events_project','events_seen','files_project_missing','files_missing_seen','sessions_project'"),
+        5,
+        "the five Today indexes are built on an old database"
+    );
+    assert_eq!(
+        count("'files_project','files_missing'"),
+        0,
+        "the two single-column indexes they replace are dropped"
+    );
+
+    // The query that forces events_seen must run after the migration.
+    let ts = 2_000_000_000i64;
+    let id = insert_file(&conn, "C:/p/a.md", None, ts);
+    insert_event(&conn, ts, "write", "test", Some(id), None, "C:/p/a.md");
+    let page = today::snapshot(&conn, ts + 10).unwrap();
+    assert_eq!(page.changed_today.len(), 1);
+    assert_eq!(page.changed_today[0].path, "C:/p/a.md");
+}
+
+#[test]
 fn wake_review_keeps_five_answers_a_week_and_shows_the_history() {
     let conn = db::open_memory().unwrap();
     let ts = 2_000_000_000i64;

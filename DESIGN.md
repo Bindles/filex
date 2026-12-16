@@ -293,7 +293,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 8. [x] Wake queue and the weekly review: five answers a week, Keep / Snooze / Let go, third snooze auto Let go, history, default Let go.
 9. [x] Inbox: one line from Ctrl+Shift+Space, monthly note, indexed at once, shown on Today and the project card.
 10. [x] Search and palette: FTS5 prefix, Rank then recency, keyset pages of 50, grouped results, marked snippets.
-11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms.
+11. [x] The shell: single instance, tray icon (Open, Pause, Resume, Quit), global hotkeys, GPU session released on close (tray about 35 MB), warm reopen recorded as a miss at 118–155 ms (W4) and 138–164 ms (16 Dec startup profile).
 12. [x] The speed guard: make, scan, search, watch, timeline, rank, scan --mft, gate (12 checks).
 13. [x] Clock: one background thread owns rank hourly, Wake weekly, nightly check and nightly prune.
 14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus measured (cold scan 553.4 s, warm 142.2 s, 0 missing; the scan's quadratic project lookup fixed to a root map and parent walk); MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
@@ -396,21 +396,87 @@ A GPUI window is drawn by Filex itself, on the GPU. There is no second engine an
 | Screen reader | AccessKit, added May 2026, new | Not tested yet (W21). |
 | Resizable panels | Not in core | Workspace crate `gpui-panes`: drag, width remembered on disk, 120 ms eased collapse. |
 
-A measured limit: a warm reopen from the tray takes 118–155 ms, over the 100 ms law.
-GPUI 0.3.0 rebuilds the D3D11 device when the window opens and a direct
-`D3D11CreateDevice` call alone takes 94–102 ms. Keeping the device alive in the
-tray makes the open 30 ms but holds 56.5 MB in the tray. W4 keeps the light tray
-and records the miss in `PERF.md`.
+A measured limit: a warm reopen from the tray takes 118–155 ms in W4 and
+138–164 ms in the 16 December startup profile (empty DB and the 100,000-file
+bench index), over the 100 ms law. GPUI 0.3.0 rebuilds the D3D11 device when
+the window opens and a direct `D3D11CreateDevice` call alone takes 94–102 ms;
+the window and its D3D11 renderer take another 46–59 ms. Keeping the device
+alive in the tray makes the open 30 ms but holds 56.5 MB in the tray. W4 keeps
+the light tray and records the miss in `PERF.md`. The startup profile cut the
+app's part of the open to 12–14 ms on the 100k index; the rest is the GPU floor
+above.
+
+### 15.4 The startup path
+
+Cold start and warm open share one path in `crates/filex-app/src/main.rs`:
+`open_window` reads what the first screen needs, asks GPUI for a window, and
+draws the first frame. The two cases differ only in what exists before it.
+
+**Cold start.** `main` claims the single-instance mutex and starts `load` on
+a worker thread. `load` uses `db::open`, so that one thread creates the schema,
+builds the five indexes on an old database and reads the 500 rows, total and
+roots; no other thread opens the database until it finishes. `main` then
+builds the GPUI application. Building the platform (OLE, DirectWrite text
+system, window class) takes 41–50 ms; attaching the D3D11 device and connecting
+the app takes another 117–125 ms (by subtraction); the first window and its
+renderer take 118–140 ms (by subtraction). The run callback joins the worker
+(0 ms wait; the worker took 7 ms on an empty DB and 46–49 ms on the first open
+of the old 100k index, including the index build), then starts the watcher,
+clock and foreground threads and calls `open_window`. That joins nothing
+more, reads the Today snapshot once (5–6 ms on the 100k index, 1 ms empty),
+and opens the window. First frame: 295–301 ms on an empty DB, 292–300 ms on
+the 100k index, inside the 300 ms budget on five of six runs and 1 ms over on
+the sixth (W4 measured 254–272 ms quiet; one timing-mark run took 432 ms while
+other work loaded the PC).
+
+**Warm open.** Closing the window leaves the process in the tray and calls
+`request_windowing(Headless)`, which drops the GPU session so the tray stays
+near 35 MB. A hotkey, tray click or second launch calls `open_window` from the
+hidden shell window. It reattaches the GPU session (93–97 ms in
+`request_windowing`, which runs `DirectXDevices::new` and starts the vsync
+thread), reads the rows (5 ms) and the Today snapshot (7–9 ms), and opens the
+window (46–59 ms for the Win32 window, D3D11 pipelines, swap chain and
+DirectComposition, by subtraction). First render is 0–1 ms after the window
+exists. Measured from the shell request to first frame: 138–152 ms on an empty
+DB, 163–164 ms on the 100k index. The 100 ms and 40 ms budgets are still missed
+because GPU attach and window creation alone cost about 140–156 ms. The one
+alternative, keeping the GPU session, was measured in W4 at 56.5 MB in the
+tray against the 40 MB tray budget, so the light tray wins.
+
+**Why Today is cheap now.** The first screen must not depend on the size of
+the index. `projects::cards` finds the newest event and the file count of each
+project with the `events_project(project_id, ts)`, `files_project_missing
+(project_id, missing)` and `sessions_project(project_id)` indexes; without
+them it scanned every event once per project (30 million visits for 300
+projects over 100,000 events, 12.2 s in SQLite, 9.7–10.4 s in the app).
+`events_seen(ts DESC, path ASC, kind, project_id)` stores change events in the
+order the Changed band needs, so `today::snapshot` walks it and stops after 20
+distinct paths (0.14 ms) instead of grouping the whole day. The 500-row read
+uses `files_missing_seen(missing, last_seen DESC)`: 0.4 ms instead of 24.4 ms
+in SQLite timing; the app's whole warm row read (open, count, roots, query)
+falls from 24 ms to 5 ms. The older `files_project` and `files_missing`
+indexes are covered by the wider ones and are dropped on open. Today is read
+once per open, not twice, and Inbox or Resume opens skip it. The loader thread
+opens the database with `db::open` once, so it owns the schema and index
+migration before any other thread opens the file; the watcher, clock and
+foreground threads start only after it joins.
+
+**How to profile it.** Start `Filex.exe` with `FILEX_TIMING=1`. The usual
+counters (`load_ms`, `window_open_ms`, `first_render_ms`, `warm_open_ms`,
+`warm_first_render_ms`) are joined by `timing` marks: `application_new`,
+`run_callback`, `gpu_attach`, `rows_load`, `today_load`, `screen_load`,
+`load_worker`, `load_join`. The full before and after table is in `PERF.md`,
+"Startup profile".
 
 The price is weeks of shell work that Tauri gives free. We accept the price. We pay part of it back with crates (§16).
 
 The ecosystem is bigger than it was in mid 2026, so the price is lower than first thought: `gpui-component` has 60+ styled widgets and over a million downloads, and `gpui-tray`, `gpui-base` and `gpui-motion` already exist. The gap is narrow now. It is the hotkey hop and the toast identity that nobody has covered well.
 
-### 15.4 Toolchain
+### 15.5 Toolchain
 
 gpui 0.3.0 needs Rust 1.100 or newer. Tested here on 14 December 2026: the PC had 1.97.1, and the build failed in `gpui-macros` with `E0658 trim_prefix_suffix`. After `rustup update stable` (1.100.1) the build passes. The project pins the version in `rust-toolchain.toml`, so every build uses the same one.
 
-### 15.5 The escape hatch
+### 15.6 The escape hatch
 
 `filex-core` has no UI code. If GPUI fails us, the window can be rebuilt in Tauri without touching the index, the ranking, the ledger or the Wake queue. That is why the engine stays free of UI types.
 
@@ -448,13 +514,14 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 |---|---|---|
 | One process. No helper processes, no browser engine | a second process costs more than every other saving together | done |
 | No IPC and no JSON between the engine and the window | a row becomes a `SharedString`; no serialise step at all | done |
-| Read once, before the window opens | a frame does no disk work; measured at 2 ms | done (each screen reads when it opens, never in a frame) |
+| Read once, before the window opens | a frame does no disk work; 0–1 ms empty DB, 12–14 ms on the 100k index after the startup profile | done (each screen reads when it opens, never in a frame; Today read once, not twice; the cold row read and migration run on one worker thread) |
 | Draw only the rows on screen | 100,000 rows cost the same memory as 18 | done (uniform_list on Today and Timeline) |
 | Free the GPU renderer when the window closes | the window holds about 60 MB; the tray should hold far less | done in W4: tray settles near 35 MB |
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
+| Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
 | Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.21 MB after W5–W24, the polish pass and the speed pass |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -465,7 +532,10 @@ Two things this project will not do, because they cost more than they save: a se
 The renderer floor was measured in W4: a closed window returns the tray to about 35 MB
 working set (40 MB budget). The window itself stays at 58–60 MB against a 90 MB
 budget. The open law is the one number that does not hold yet: warm reopen is
-118–155 ms against 100 ms, because GPUI rebuilds the D3D11 device (94–102 ms alone).
+118–155 ms in W4 and 138–164 ms in the 16 December startup profile against
+100 ms, because GPUI rebuilds the D3D11 device (94–102 ms alone) and then
+creates the window and renderer (46–59 ms). App data on the 100k index is now
+12–14 ms of that, down from two ~10 s Today reads.
 
 ---
 
@@ -486,7 +556,7 @@ real user queries and tune Rank against them; the embedding spike (decision for
 1.0 is no); Narrator and system text scale/contrast; battery, 4 GB laptop and
 two-machine gate runs; the ten-person beta; three-run release measurements and
 the signed release. One law is still a miss and several checks are not proven
-on a real desktop: warm reopen from the tray (118–155 ms against 100 ms),
+on a real desktop: warm reopen from the tray (138–164 ms against 100 ms after the startup profile; 118–155 ms in W4),
 scroll frames with a person scrolling, the MFT fast path (needs Administrator),
 a real full-disk snapshot run, and the 10,000-row duplicate view (no app view).
 The truth for every week is in `ROADMAP.md` and `PERF.md`.

@@ -479,8 +479,10 @@ fn open_path(path: &str) {
 }
 
 /// One read, before the first frame. LIMIT keeps the view small and the start flat.
+/// It uses `db::open`, so the startup loader thread is the only opener that
+/// migrates the schema before the worker threads start.
 fn load() -> (Vec<Row>, i64, Vec<SharedString>) {
-    let conn = match Connection::open(db_path()) {
+    let conn = match db::open(&db_path()) {
         Ok(c) => c,
         Err(_) => return (Vec::new(), 0, Vec::new()),
     };
@@ -4017,6 +4019,13 @@ fn start_watcher() {
     });
 }
 
+/// Prints one timing mark when `FILEX_TIMING=1` is set. Used to profile open.
+fn mark(label: &str, at: Instant) {
+    if std::env::var_os("FILEX_TIMING").is_some() {
+        println!("timing {label}={}", at.elapsed().as_millis());
+    }
+}
+
 /// Opens the window, or brings the open one forward. A warm open is measured
 /// from the tray click, the hotkey or the second launch that asked for it.
 fn open_window(
@@ -4050,21 +4059,38 @@ fn open_window(
         return;
     }
     // A closed window left the app headless. Attach the GPU session again.
+    let t = Instant::now();
     if cx.graphical_environment().is_none() {
-        cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
+        let environment = GraphicalEnvironment::detect();
+        mark("env_detect", t);
+        let t = Instant::now();
+        cx.request_windowing(WindowingRequest::Windowed(environment))
             .detach_and_log_err(cx);
+        mark("gpu_attach", t);
     }
+    let t = Instant::now();
     let (rows, total, roots) = match first {
         Some(data) => data,
         None => load(),
     };
+    mark("rows_load", t);
     let data_dir = filex_core::data_dir();
     let pane_path = data_dir.join("pane-width");
+    let t = Instant::now();
     let pane = Pane::load(&pane_path, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX);
+    mark("pane", t);
     let pane_shown = pane.width();
     // Today is the first screen: its three bands are read once, before the frame.
-    let today_first = load_today_snapshot();
+    // The Inbox and Resume screens do not show Today, so they skip this read.
+    let t = Instant::now();
+    let today_first = if initial == Screen::Today && !inbox_overlay {
+        load_today_snapshot()
+    } else {
+        None
+    };
+    mark("today_load", t);
     let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    let t = Instant::now();
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -4139,6 +4165,7 @@ fn open_window(
                 duplicate_totals: (0, 0),
                 duplicate_error: None,
             });
+            let t = Instant::now();
             view.update(cx, |this, cx| {
                 if initial == Screen::Resume {
                     this.refresh_resume();
@@ -4147,10 +4174,12 @@ fn open_window(
                     this.load_inbox_notes();
                 } else if initial != Screen::Today {
                     this.set_screen(initial, cx);
-                } else {
-                    this.refresh_today();
                 }
+                // Today was already read into `today_first` before the frame.
+                mark("screen_load", t);
+                let t = Instant::now();
                 this.refresh_watcher();
+                mark("watcher_check", t);
                 cx.notify();
             });
             let handle = view.clone();
@@ -4163,6 +4192,7 @@ fn open_window(
         },
     )
     .detach_and_log_err(cx);
+    mark("open_window_call", t);
     cx.activate(true);
 }
 
@@ -4226,7 +4256,9 @@ fn quit_from_shell(cx: &mut App) {
 fn main() {
     let started = Instant::now();
     let _ = PROCESS_START.set(started);
+    let t = Instant::now();
     filex_core::crash::install_hook(filex_core::data_dir());
+    mark("crash_hook", t);
     // One instance per machine. A second launch asks the first for its window,
     // then exits without touching the index or starting another watcher.
     let Some(_instance) = shell::claim() else {
@@ -4234,24 +4266,43 @@ fn main() {
         println!("second_instance=1 woke={woke}");
         return;
     };
-    // One read, before the window exists.
-    let (rows, total, roots) = load();
-    println!("load_ms={}", started.elapsed().as_millis());
-    start_watcher();
-    // One background thread owns every periodic job (W5 clock).
-    let _clock = filex_core::clock::spawn(db_path(), 60);
-    // W10: the foreground watcher reads the active window every 15 s and turns
-    // a match in the index into an open event. It never blocks the UI thread.
-    let _fg = std::thread::spawn(|| {
-        if let Ok(mut conn) = db::open(&db_path()) {
-            foreground::run(&mut conn, &|| false, 15);
-        }
+    // One read, before the window exists. It runs on a helper thread so the
+    // database read overlaps the GPU device and window class setup. This
+    // thread also owns the schema and index migration: the watcher, clock
+    // and foreground threads start only after it finishes.
+    let loader = std::thread::spawn(|| {
+        let t = Instant::now();
+        let data = load();
+        println!("load_ms={}", t.elapsed().as_millis());
+        mark("load_worker", t);
+        data
     });
 
     // Closing the last window leaves the process in the tray. Only Quit ends it.
-    application()
-        .with_quit_mode(QuitMode::Explicit)
+    let t = Instant::now();
+    let app = application();
+    mark("application_new", t);
+    mark("before_run", started);
+    app.with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            mark("run_callback", started);
+            let (rows, total, roots) = loader
+                .join()
+                .unwrap_or_else(|_| (Vec::new(), 0, Vec::new()));
+            mark("load_join", started);
+            let t = Instant::now();
+            start_watcher();
+            mark("spawn_watcher", t);
+            // One background thread owns every periodic job (W5 clock).
+            let _clock = filex_core::clock::spawn(db_path(), 60);
+            // W10: the foreground watcher reads the active window every 15 s and
+            // turns a match in the index into an open event. It never blocks
+            // the UI thread.
+            let _fg = std::thread::spawn(|| {
+                if let Ok(mut conn) = db::open(&db_path()) {
+                    foreground::run(&mut conn, &|| false, 15);
+                }
+            });
             let async_app = cx.to_async();
             shell::install(
                 async_app,

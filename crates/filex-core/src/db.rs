@@ -41,8 +41,13 @@ CREATE TABLE IF NOT EXISTS files (
     score       REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS files_fid ON files(fid);
-CREATE INDEX IF NOT EXISTS files_project ON files(project_id);
-CREATE INDEX IF NOT EXISTS files_missing ON files(missing);
+-- Today and the Projects screen count files and find the newest event for
+-- each project. Without these two indexes the cards query scanned every
+-- event and every file once per project (100,000 rows x 300 projects).
+-- They cover files(project_id) and files(missing) too; those older single
+-- column indexes are dropped on open.
+CREATE INDEX IF NOT EXISTS files_project_missing ON files(project_id, missing);
+CREATE INDEX IF NOT EXISTS files_missing_seen ON files(missing, last_seen DESC);
 
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY,
@@ -59,6 +64,9 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS events_file ON events(file_id);
 CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
+-- The newest event per project, and the newest changed paths in order.
+CREATE INDEX IF NOT EXISTS events_project ON events(project_id, ts);
+CREATE INDEX IF NOT EXISTS events_seen ON events(ts DESC, path ASC, kind, project_id);
 
 CREATE TABLE IF NOT EXISTS sessions (
     id          INTEGER PRIMARY KEY,
@@ -70,6 +78,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     confidence  REAL NOT NULL DEFAULT 1.0
 );
 CREATE INDEX IF NOT EXISTS sessions_start ON sessions(start);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id);
 
 CREATE TABLE IF NOT EXISTS resume_points (
     id          INTEGER PRIMARY KEY,
@@ -154,12 +163,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(path, body, tokenize='un
 /// - `synchronous=NORMAL` with WAL is safe for this app: a crash can lose the
 ///   last few milliseconds of index writes, and the next scan finds them again.
 fn tune(conn: &Connection) {
+    // Wait first: an old database can be busy while another process builds
+    // the indexes, and the journal-mode change needs a lock of its own.
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     let _ = conn.pragma_update(None, "synchronous", "NORMAL");
     let _ = conn.pragma_update(None, "mmap_size", 128i64 * 1024 * 1024);
     let _ = conn.pragma_update(None, "cache_size", -8192);
     let _ = conn.pragma_update(None, "temp_store", "MEMORY");
-    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
 }
 
 pub fn init(conn: &Connection) -> Result<()> {
@@ -198,7 +209,9 @@ fn search_index(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS files_ranked
              ON files(missing, score DESC, last_seen DESC, id DESC);
          CREATE INDEX IF NOT EXISTS files_hash ON files(hash) WHERE hash IS NOT NULL;
-         DROP INDEX IF EXISTS files_order;",
+         DROP INDEX IF EXISTS files_order;
+         DROP INDEX IF EXISTS files_project;
+         DROP INDEX IF EXISTS files_missing;",
     )?;
     Ok(())
 }

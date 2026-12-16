@@ -37,6 +37,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W24 | 2026-12-16 | — | — | — | — | — | — | README install in 3 lines, keys table, uninstall steps; privacy page; "why is this here" section; not tested with a person |
 | W25 | — | — | — | — | — | — | — | not done: ten-person beta |
 | W26 | 2026-12-16 | — | — | — | — | — | — | About speed panel built; three-run release measurements, two-machine gate, signing and publish not done |
+| Startup | 2026-12-16 | 295–301 ms empty DB; 292–300 ms on the 100,000-file index (0.30 s; was 10.0–10.7 s to the window) | — (not re-measured) | — (not re-measured) | 4.7 ms p50 / 8.0 ms p95 (latest gate, quiet PC) | 3.78 s cold / 0.86 s warm (latest gate) | 10.22 MB | startup profile: five indexes, early-stop Today query, one Today read, cold row load and migration on one worker thread; warm open 138–164 ms, still misses 100 / 40 ms (see Startup profile) |
 
 ## W0 detail — 14 December 2026
 
@@ -212,15 +213,15 @@ and speed work).
 
 | Measure | Value | How |
 |---|---|---|
-| Tests | 96 pass (88 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
+| Tests | 98 pass (90 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
 | Gate | 12 checks, 0 failed, exit 0 | `filex-bench gate` |
-| Cold scan, 100,000 files | 4.08 s in the latest gate after the review fixes (3.55 s in the gate before them, 5.06 s standalone). Same-session A/B before the speed pass: 44.63 s old binary, then 24.63 s, then 17.46 s; earlier gates 80.6 s, 51.6 s, 45.7 s | gate + same-session A/B |
-| Warm scan, no change | 1.50 s in the latest gate (1.29 s before the review fixes, 1.18 s standalone). Same-session A/B: 9.13 s old binary, then 1.49 s, then 1.36 s; earlier gates 9.4 s, 11.9 s, 14.3 s | gate + same-session A/B |
-| Search, 500 queries | p50 8.1 ms, p95 16.1 ms, p99 22.2 ms, max 27.8 ms, 50 hits each. Standalone after the polish changes: 4.64 / 8.08 ms and 4.66 / 8.19 ms. Earlier gates: 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms. Search did not change in the speed pass (fact 7) | gate + `filex-bench search` |
-| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 2.9 ms to ledger (burst 1.22 s, drain 1.98 s; earlier runs 0.8 to 2.6 ms to ledger) | gate |
-| Timeline, 100,000 events | p50 0.24 ms, p95 0.32 ms, max 0.92 ms, 0 duplicates (earlier gates 0.24 / 0.35 / 2.27 ms, 0.26 / 0.81 / 2.46 ms, 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
-| `Filex.exe` on disk | 10.21 MB (budget 12 MB) | gate |
-| 30-query set | 30 of 30 sensible first results, p95 8.49 ms in the latest run (4.64 ms just before; both under load) | `filex-bench queries` |
+| Cold scan, 100,000 files | 3.78 s in the latest gate, after the startup profile (4.04 s in the gate before it, 4.08 s before the review fixes, 3.55 s earlier, 5.06 s standalone). Same-session A/B before the speed pass: 44.63 s old binary, then 24.63 s, then 17.46 s; earlier gates 80.6 s, 51.6 s, 45.7 s | gate + same-session A/B |
+| Warm scan, no change | 0.86 s in the latest gate (0.90 s before it, 1.50 s before the startup audit fixes, 1.29 s before the review fixes, 1.18 s standalone). Same-session A/B: 9.13 s old binary, then 1.49 s, then 1.36 s; earlier gates 9.4 s, 11.9 s, 14.3 s | gate + same-session A/B |
+| Search, 500 queries | p50 4.7 ms, p95 8.0 ms, p99 8.5 ms, max 9.0 ms, 50 hits each in the latest gate on a quiet PC. Earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms. Standalone after the polish changes: 4.64 / 8.08 ms and 4.66 / 8.19 ms. Search code did not change in the speed or startup passes (fact 7) | gate + `filex-bench search` |
+| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 1.7 ms to ledger in the latest gate (burst 0.55 s, drain 0.92 s; earlier runs 0.8 to 2.9 ms to ledger) | gate |
+| Timeline, 100,000 events | p50 0.14 ms, p95 0.19 ms, max 0.24 ms, 0 duplicates in the latest gate (earlier gates 0.15 / 0.20 / 0.34 ms, 0.24 / 0.32 / 0.92 ms, 0.24 / 0.35 / 2.27 ms, 0.26 / 0.81 / 2.46 ms, 0.24 / 0.48 / 2.74 ms and 0.14 / 0.16 / 0.25 ms) | gate |
+| `Filex.exe` on disk | 10.22 MB (budget 12 MB) | gate |
+| 30-query set | 30 of 30 sensible first results, p95 5.01 ms in the latest run (5.16 ms, 8.49 ms and 4.64 ms in earlier runs) | `filex-bench queries` |
 | CLI smoke | setup, scan, search with why line, collections add/show, duplicates (1 group, 2 files), crash-note, export/import, today apps band, update manifest check (hash matches, no trusted signature), apps | temp folder, release `filexd.exe` |
 
 Facts from this block:
@@ -231,7 +232,90 @@ Facts from this block:
 4. **Fewer scans in the background.** The foreground title match now asks the FTS5 index for path tokens that start with a title word instead of `LIKE` over every path, so a tick does not read 100,000 paths. Duplicate groups use the `files_hash` index and one query for all groups on the page. Neither change was timed on its own; both remove a full scan from a path that runs on a timer or on a view open.
 5. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
 6. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
-7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Latest gate after the review fixes: 4.08 s / 1.50 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was not re-run after this change; the old 553.4 s cold / 142.2 s warm stay as the pre-change numbers. Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
+7. **The scan is much faster.** Same-session A/B on the 100,000-file corpus: old binary 44.63 s cold / 9.13 s warm. Step 1, one open per file for id, hash, text and writer signature plus cached SQL statements: 24.63 s / 1.49 s. Step 2, parallel file opens and hashing (8 threads, 8,192-file chunks) and no exclusion work when no patterns are set: 17.46 s / 1.36 s. Step 3, the writer content signature read from the same bytes instead of a second open: 5.06 s / 1.18 s standalone and 3.55 s / 1.29 s in the gate. Gate after the review fixes: 4.08 s / 1.50 s; latest gate after the startup profile: 3.78 s / 0.86 s. Unchanged files on a warm scan are never opened. The 1,000,000-file scan was not re-run after this change; the old 553.4 s cold / 142.2 s warm stay as the pre-change numbers. Files over 1 MB stream the hash with a 64 KB buffer, and a chunk holds at most 8 MB of stored text (or 8,192 files), so worker memory stays bounded. Unchanged files keep their stored file id without an open, so a file deleted and recreated at the same path with the same size and second keeps the old id. A changed or moved file that is no longer text drops its old search row. Search did not change: the FTS match list (about 37,000 rows per word on this corpus) costs about 4 ms and page details under 1 ms.
+
+## Startup profile — 16 December 2026
+
+Machine: this PC, Windows 11 26H2, release build (rustc 1.100.1). Two databases:
+an empty file, and a copy of the 100,000-file bench index (300 projects, 100,000
+events, all at one timestamp). The probe started `Filex.exe` in an isolated
+home, waited for `first_render_ms`, closed the window with `WM_CLOSE`, waited
+350 ms, then started a second `Filex.exe` to wake the first (`warm_open_ms`,
+`warm_first_render_ms`). No mouse or key input was sent. `FILEX_TIMING=1`
+adds the named marks below; without it the app prints only its usual counters.
+
+| Measure | Before | After | How |
+|---|---|---|---|
+| Empty DB, cold start | 296–354 ms over 3 runs (timing build 336–337 ms) | 295–301 ms over 3 runs (295 / 295 / 301) | `first_render_ms` |
+| Empty DB, warm open | 237–274 ms in the first probe; 159–171 ms with timing marks | 138–152 ms over 3 runs (138 / 141 / 152); first frame 0–1 ms later | `warm_open_ms`, `warm_first_render_ms` |
+| 100k index, cold start | 10.00–10.68 s to the window; first frame not reached in the 8 s probe timeout | 292–300 ms over 3 runs (300 / 296 / 292); first frame in the same ms | app counters |
+| 100k index, `load_today_snapshot` (cold) | 9,660–10,366 ms per read; the view then read Today a second time | 5–6 ms; warm 7–9 ms | `FILEX_TIMING` `today_load` |
+| 100k index, first row read and migration (`load`) | 25–27 ms before the window, on the main thread, plus two 9.7–10.4 s Today reads | One worker thread: `db::open` migrates the old index and reads the rows in 46–49 ms, then `load_join` waits 0 ms; warm row read 5 ms. Empty DB 6–7 ms | `load_ms`, `load_worker`, `load_join` |
+| 100k index, warm open | two Today reads of about 10 s each (one before the window, one in view init); not timed to first frame | 163–164 ms over 3 runs (164 / 163 / 163); with timing marks 152–170 ms | `warm_open_ms`, `warm_first_render_ms` |
+| Warm breakdown, 100k index | GPU attach ~96 ms, rows 24 ms, Today 9.7–10.4 s twice, window build and renderer ~54–60 ms (device and window parts from W4; Today and rows from the app marks) | GPU attach 93–97 ms, rows 5 ms, Today 7–9 ms, window build and renderer 46–59 ms by subtraction, first frame 0–1 ms | `FILEX_TIMING` marks |
+| Cold breakdown, empty DB | not split; timing build reached the run callback at 176–185 ms and the window at 335–336 ms | platform and text system 41–50 ms; GPU attach and app connect ~117–125 ms (by subtraction); window build and renderer ~118–136 ms by subtraction; app data 0–1 ms; on the 100k index Today adds 5–6 ms on top of the worker | `FILEX_TIMING` marks |
+| Tests | 96 pass | 98 pass (90 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
+| Latest gate | 12 of 12, scan 4.08 s / 1.50 s, search 8.1 / 16.1 ms, binary 10.21 MB | 12 of 12, exit 0: scan 3.78 s cold / 0.86 s warm, search 4.7 / 8.0 ms, watch 1.7 ms, timeline 0.14 / 0.19 ms, binary 10.22 MB, queries 30 of 30 p95 5.01 ms | `filex-bench gate`, `queries` |
+
+Why the 100,000-file index was slow:
+
+1. **Three correlated subqueries had no index to use.** `projects::cards`
+   asks for the newest event and the file count of each project. `events` had
+   no `project_id` index and `files` had no `(project_id, missing)` index, so
+   SQLite scanned all 100,000 events once per project. With 300 projects that
+   is 30 million row visits: 12.2 s in a Python `sqlite3` timing of the same
+   SQL, 9.7–10.4 s in the app. `db.rs` now creates `events_project
+   (project_id, ts)`, `files_project_missing (project_id, missing)`,
+   `files_missing_seen (missing, last_seen DESC)`,
+   `sessions_project (project_id)` and `events_seen (ts DESC, path ASC, kind,
+   project_id)`. The two older single-column indexes `files_project` and
+   `files_missing` are covered by the wider ones and are dropped on open. The
+   cards query fell to 4.3 ms on the same database; the 500-row list query
+   fell from 24.4 ms to 0.4 ms in SQLite timing (the app's whole warm row
+   read, including open, count and roots, fell from 24 to 5 ms).
+2. **Changed today read the whole day.** The old `GROUP BY e.path` query with
+   `LEFT JOIN files` read every event in the last day and built two temp
+   trees: 135 ms on 100,000 events. `events_seen` stores rows in the exact
+   `ORDER BY ts DESC, path ASC` order, so `today::snapshot` now walks that
+   index and stops after 20 distinct paths: 0.14 ms for the first 20 rows.
+   A duplicate event for a path is skipped; the first row for a path has its
+   newest time. The new test covers repeated
+   included change events for one path and the project fallback through the
+   file row, and another test drops the five indexes to check that an old
+   database gets them back on open.
+3. **Today was read twice.** `open_window` read the snapshot before the
+   window and the new view called `refresh_today` again in its first update.
+   One read now feeds both. Inbox and Resume opens skip the Today snapshot
+   because those screens do not show it.
+4. **The cold row read and migration moved off the main thread, with one
+   owner.** `main` starts `load` on a worker thread before `application()`
+   and joins it in the run callback. `load` now uses `db::open`, so that one
+   thread creates the schema, builds the five indexes on an old database and
+   reads the rows; the watcher, clock and foreground threads start only after
+   the join. On the old 100k index the worker takes 46–49 ms (7 ms on an
+   empty DB) while the platform and GPU are built, so the main thread waits
+   0 ms. `busy_timeout` is set first in `tune`, before the journal change.
+5. **The rest is the GPU floor.** On an empty database the app does 0–1 ms of
+   data work, yet a warm open still takes 138–152 ms: 93–97 ms in
+   `request_windowing` to rebuild the D3D11 device, and 46–59 ms in GPUI to
+   create the Win32 window and its D3D11 renderer (pipelines, swap chain,
+   DirectComposition), measured by subtracting the app marks. The first render
+   is 0–1 ms later. Cold start adds the platform setup (41–50 ms) and the
+   first window build (~118–140 ms). No app code runs in those pieces. With
+   the GPU session kept, warm open is 30 ms, but the tray stays at 56.5 MB
+   against a 40 MB budget, so W4's light-tray rule stays. The warm-open
+   budgets of 100 ms and 40 ms are still missed; the app-side data part of a
+   warm open on the 100k index is now 12–14 ms instead of about 20 s.
+
+Limits: one PC under other load, three runs per case, no second machine, no
+visual check of the window beyond the frame counters. One earlier run with
+timing marks took 432 ms cold on the empty DB (window build outlier); the
+final timing runs took 289 and 319 ms. The window build and connect pieces
+are by subtraction from the marks, because `open_window` returns before its
+task runs and its mark is 0 ms. The size and write cost of the new indexes
+were not measured separately. The 100k index is the synthetic bench corpus;
+a real database with fewer events will do less work. `FILEX_TIMING=1` gives
+the same marks for another database.
 
 ## Budget changes
 
@@ -246,7 +330,8 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-15: `[search] p50_ms` 15 → 20. Reason: the same 100,000 file search, with no search change since W1, measured p50 8.8 ms on a quiet disk and 12.6 to 15.1 ms on a busy one. The gate failed once at 15.08 ms and passed at 14.9 ms. The old number guarded a quiet-run measurement, not the machine a user has. p95 stays at 50 ms.
 - 2026-12-16: no number changed in W14–W24. Final gate after the audit fixes: 12 checks, 0 failed (search p50 9.7 ms / p95 18.7 ms; timeline p95 0.16 ms; binary 10.13 MB; scan cold 45.7 s under load). The 30-query synthetic set: 30 of 30, p95 5.11 ms. No budget number changed.
 - 2026-12-16: no number changed in the polish pass. Latest gate after the audit fixes: 12 checks, 0 failed (search p50 8.3 ms / p95 17.1 ms; timeline p95 0.81 ms; binary 10.19 MB; scan cold 80.6 s under load). The 30-query synthetic set: 30 of 30, p95 4.90 ms. No budget number changed.
-- 2026-12-16: no number changed in the speed pass. Latest gate: 12 checks, 0 failed (scan cold 4.08 s, warm 1.50 s; search p50 8.1 ms / p95 16.1 ms; timeline p95 0.32 ms; binary 10.21 MB). The 30-query synthetic set: 30 of 30, p95 8.49 ms in the latest run (4.64 ms just before). No budget number changed.
+- 2026-12-16: no number changed in the speed pass. Gate after review fixes: 12 checks, 0 failed (scan cold 4.08 s, warm 1.50 s; search p50 8.1 ms / p95 16.1 ms; timeline p95 0.32 ms; binary 10.21 MB). The 30-query synthetic set: 30 of 30, p95 8.49 ms (4.64 ms just before).
+- 2026-12-16: no number changed in the startup profile. Latest gate: 12 checks, 0 failed (scan cold 3.78 s, warm 0.86 s; search p50 4.7 ms / p95 8.0 ms; timeline p95 0.19 ms; binary 10.22 MB). The 30-query set: 30 of 30, p95 5.01 ms. Tests 98 pass. Warm open still misses its 100 ms and 40 ms budgets (138–164 ms across an empty DB and the 100k index); see Startup profile. No budget number changed.
 - 2026-12-16: no number changed in a quiet re-run after the speed and polish commits (same release binaries). Gate: 12 checks, 0 failed (scan cold 8.19 s, warm 1.44 s; search p50 8.6 ms / p95 15.9 ms; timeline p95 0.44 ms; watch 0 lost; binary 10.21 MB). No budget number changed.
 - 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.

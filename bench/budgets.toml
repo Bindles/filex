@@ -13,16 +13,21 @@
 updated = "2026-12-16"
 machine = "this PC, Windows, rustc 1.100.1"
 profile = "release: LTO fat, 1 codegen unit, panic=abort, strip"
-state = "W1-W24 built, with named gaps. Measured: cold start, binary, memory (window and tray), journal read, scan, search, watch and timeline pages. Warm open measured at 118-155 ms across probes and misses its target. Window memory, cold start and scroll fps were not re-measured after W4. MFT fast path needs Administrator rights. 1,000,000 files scanned cold in 553.4 s. Not done: signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing."
+state = "W1-W24 built, with named gaps. Measured: cold start, binary, memory (window and tray), journal read, scan, search, watch and timeline pages. Startup profile 16 Dec: cold start 295-301 ms empty DB and 292-300 ms on the 100,000-file index; warm open 138-164 ms across empty DB and 100,000-file index, still over its 100 ms and 40 ms targets because the D3D11 device (93-97 ms) and the window renderer (46-59 ms) are rebuilt; the app's data part is 12-14 ms. Window memory and scroll fps were not re-measured after W4. MFT fast path needs Administrator rights. 1,000,000 files scanned cold in 553.4 s. Not done: signed MSI and clean-VM install, real 30-query tuning, embedding spike (decision: no), Narrator and text scale, battery and two-machine tests, beta, release signing."
 
 [start]
 # measured 2026-12-14: 197 / 199 / 203 ms over three quiet runs. Earlier runs: 211-214.
 # W4 2026-12-15: 254 to 272 ms with the shell, empty DB.
+# Startup profile 2026-12-16: 295 to 301 ms empty DB, 292 to 300 ms on the 100,000-file bench index
+# (one run 301 ms, 1 ms over; five of six at or under 300 ms). Before the profile, the 100,000-file
+# index took 10.0 to 10.7 s to the window (Today scanned every event once per project). Budget stays.
 cold_to_first_frame_ms = 300
 # W4 spike 2026-12-15: tray -> window measured 118 to 155 ms across probes with the GPU session detached
 # (96 ms rebuild, 29 ms window); a direct D3D11CreateDevice call alone takes 94 to 102 ms.
-# With the session kept it is 30 ms, but the tray stays 56.5 MB.
-# Budgets below stay; W4 misses them. See PERF.md.
+# Startup profile 2026-12-16: 138 to 152 ms empty DB, 163 to 164 ms on the 100,000-file bench index.
+# GPU attach 93 to 97 ms, window and renderer 46 to 59 ms, app data 12 to 14 ms. With the session kept
+# it is 30 ms, but the tray stays 56.5 MB against the 40 MB tray budget.
+# Budgets below stay; both W4 and the startup profile miss them. See PERF.md.
 warm_open_to_last_screen_ms = 100
 warm_open_to_first_frame_ms = 40
 
@@ -33,7 +38,7 @@ warm_open_to_first_frame_ms = 40
 # W6/W12 2026-12-16: keyset pages of 50 ordered by (score, last_seen, id). The final
 # query drives files_ranked(missing, score DESC, last_seen DESC, id DESC) and checks
 # FTS5 membership per row; files.score is kept by rank::rescore.
-# Latest gate (PC under load): p50 8.1 ms, p95 16.1 ms (earlier gates: 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
+# Latest gate (quiet PC): p50 4.7 ms, p95 8.0 ms (earlier gates: 4.7 / 8.2 ms, 8.1 / 16.1 ms, 8.6 / 18.1 ms, 8.3 / 17.1 ms, 8.6 / 25.9 ms, 9.7 / 18.7 ms, 10.2 / 19.4 ms, 9.5 / 16.7 ms). Standalone after a real rescore:
 # p50 4.6 ms, p95 7.9 ms. The first W6 version measured 367 ms p50; see PERF.md.
 p50_ms = 20
 p95_ms = 50
@@ -52,7 +57,8 @@ scroll_fps = 60
 # A full walk of 100,000 files with an empty index. Measured 2026-12-14: 12.5 to 14.8 s.
 # W2 gate runs under build load took 26.6 to 31.3 s; the budget has room for both.
 # W12 gate 2026-12-16: 17.8 s cold, 3.48 s warm on a quiet PC; 57.4 s cold, 13.4 s warm
-# in the final gate while other work loaded the PC (100,000 files).
+# in an earlier gate while other work loaded the PC (100,000 files).
+# Startup profile gate 2026-12-16: 3.78 s cold, 0.86 s warm (100,000 files).
 # W12 1,000,000 files / 20,000 projects: 553.4 s cold (9.2 min), 142.2 s warm.
 # "Cold" means an empty index; the page cache is warm because the corpus was just made.
 # This is the plain walk. The MFT fast path (`scan --mft`, W12) needs Administrator

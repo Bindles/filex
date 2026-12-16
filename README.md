@@ -21,9 +21,9 @@ Filex is built through W24 of the roadmap, with named gaps. This table is the tr
 | Index, file identity, projects, sessions, rank, Wake queue, ledger | works |
 | NTFS change journal reader | works: 28.5M records/s, no admin needed |
 | CLI `filexd` (37 commands) | works: scan, check, journal, catchup, watch, roots, exclude, setup, projects, apps, collections, duplicates, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, crash-note, update, export, import, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
-| GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); 199 ms cold start (W4 probe) |
+| GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); cold start 292–300 ms on the 100,000-file bench index and 295–301 ms on an empty DB (16 Dec startup profile; 199–272 ms quiet in W4) |
 | Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets, a "why this is here" line on each result |
-| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.81 ms p95 over 100,000 events (latest 0.24 / 0.32 ms) |
+| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.81 ms p95 over 100,000 events (latest 0.14 / 0.19 ms) |
 | Pause and Resume | works: tray items, `Ctrl+Shift+P` / `Ctrl+Shift+R`, a resume point (project, open files, one line), the Resume screen |
 | Undo | works: Undo control and `Ctrl+Z` for every ledger line; a delete comes back from the Recycle Bin first, then a saved copy, else a `no copy` line |
 | Inbox | works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once; shown on Today and the project card |
@@ -52,19 +52,19 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. This tabl
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files | 4.1 s cold / 1.5 s warm in the latest gate (3.6 s / 1.3 s in the gate just before; 5.1 s / 1.2 s standalone; before the speed pass: 17.8 s cold on a quiet disk and 45 to 81 s under load, 9 to 14 s warm) |
+| Scan 100,000 files | 3.8 s cold / 0.86 s warm in the latest gate (4.0 s / 0.9 s in the gate before; 5.1 s / 1.2 s standalone; before the speed pass: 17.8 s cold on a quiet disk and 45 to 81 s under load, 9 to 14 s warm) |
 | Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing; not re-run after the speed pass |
-| Search p50 / p95, 100,000 files | 8.1 ms / 16.1 ms in the latest gate under load; 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
-| Timeline page, 100,000 events | 0.24 ms p50, 0.32 ms p95 for 200 rows in the latest gate (range 0.14 to 0.81 ms p95; budget 8 ms) |
+| Search p50 / p95, 100,000 files | 4.7 ms / 8.0 ms in the latest gate on a quiet PC (8.1 / 16.1 ms in earlier gates under load); 4.6 ms / 8.1 ms standalone with ranked scores (budget 20 / 50 ms) |
+| Timeline page, 100,000 events | 0.14 ms p50, 0.19 ms p95 for 200 rows in the latest gate (range 0.14 to 0.81 ms p95; budget 8 ms) |
 | Rank rescore, 100,000 files | 2.15 s, 100,300 rows |
-| Change on disk to ledger line | 1.7 ms in the final gate; 0.6 to 2.0 ms across runs |
+| Change on disk to ledger line | 1.7 ms in the latest gate; 0.6 to 2.9 ms across runs |
 | Change journal read | 28.5M records/s |
-| Tests | 96 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 8.49 ms in the latest run (4.64 ms just before) |
-| App on disk | 10.21 MB |
+| Tests | 98 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 5.01 ms in the latest run (4.64 and 8.49 ms earlier) |
+| App on disk | 10.22 MB |
 | Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W24) |
 | Tray memory | 35 to 38 MB working set (14 MB private settled; W4 probe) |
-| Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |
-| Cold start | 199 to 272 ms quiet; up to 477 ms under load (budget 300 ms; W4 probe) |
+| Warm reopen, tray to window | 138 to 152 ms on an empty DB, 163 to 164 ms on the 100,000-file bench index (16 Dec startup profile; 118 to 155 ms in W4); target 100 ms, first frame 40 ms; the D3D11 device rebuild alone takes 94 to 102 ms and the window renderer 46 to 59 ms; the app's data part is 12 to 14 ms |
+| Cold start | 295 to 301 ms on an empty DB, 292 to 300 ms on the 100,000-file bench index (16 Dec startup profile; 199 to 272 ms quiet in W4; budget 300 ms). Before the profile, a 100,000-file index took 10.0 to 10.7 s to the window because Today scanned every event once per project |
 
 ## Install in 3 lines
 
@@ -154,7 +154,7 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 - **Fallback watcher.** A network share, a non-NTFS disk, or a volume whose journal cannot be opened cannot be covered by the journal reader. `filexd watch --fallback <folder>` watches such a folder with `ReadDirectoryChangesW` (raw Win32 calls, no new crate). It uses the same record shape and apply path, writes ledger lines with source `fallback`, and never touches the journal cursor. The app starts the same watcher for each root whose volume has no readable journal and walks those roots once at startup to cover changes made while it was closed.
 - **Rescan.** A journal gap queues the watched roots; a fallback buffer overflow queues its folder. `filexd rescan` walks the queued branches; `filexd rescan <folder>` adds that branch to the queue and walks the queue. A fallback overflow writes one `gap` line first, then walks its folder again.
 
-Limits today: the MFT success path and a 1M search run are not measured (the MFT call needs Administrator); the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; scroll frames with a person scrolling have not been measured; the window memory, cold start and warm open were measured in W4 and not re-measured after W5–W24. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray. Not done yet: the MSI was not built or signed and install/upgrade/uninstall on a clean VM was not run; the 30-query set is synthetic and Rank was not tuned against real queries; the embedding spike was not run (decision for 1.0: no); Narrator and system text scale/contrast were not done; battery, 4 GB laptop and two-machine gate runs were not done; the ten-person beta was not done; the duplicate view has no app screen; a real full-disk snapshot run was not done.
+Limits today: the MFT success path and a 1M search run are not measured (the MFT call needs Administrator); the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; scroll frames with a person scrolling have not been measured; window memory was measured in W4 and not re-measured after W5–W24; cold start and warm open were profiled again on 16 Dec (see the Startup profile in `PERF.md`). Warm reopen after closing to the tray takes 138 to 152 ms on an empty DB and 163 to 164 ms on the 100,000-file bench index (118 to 155 ms in W4), over the 100 ms target and the 40 ms first-frame target, because GPUI rebuilds the D3D11 device and the window renderer; keeping the session would hold 56 MB in the tray. Not done yet: the MSI was not built or signed and install/upgrade/uninstall on a clean VM was not run; the 30-query set is synthetic and Rank was not tuned against real queries; the embedding spike was not run (decision for 1.0: no); Narrator and system text scale/contrast were not done; battery, 4 GB laptop and two-machine gate runs were not done; the ten-person beta was not done; the duplicate view has no app screen; a real full-disk snapshot run was not done.
 
 ### The speed guard
 
