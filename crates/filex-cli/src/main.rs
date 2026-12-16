@@ -4,8 +4,8 @@
 
 use anyhow::{Context, Result};
 use filex_core::{
-    db, index, inbox, ledger, projects, rank, sessions, snapshots, timeline, usn, wake, watch,
-    Result as FResult,
+    check, clock, db, index, inbox, ledger, mft, palette, points, projects, rank, rescue, sessions,
+    snapshots, timeline, today, undo, usn, wake, watch, Result as FResult,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
@@ -55,6 +55,15 @@ fn number_after(rest: &[String], flag: &str) -> Option<usize> {
         .position(|arg| arg == flag)
         .and_then(|at| rest.get(at + 1))
         .and_then(|value| value.parse().ok())
+}
+
+/// Drops the highlight markers from an FTS snippet and folds it to one line.
+fn plain_snippet(text: &str) -> String {
+    text.replace("<mark>", "")
+        .replace("</mark>", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn report_walk(walk: &usn::Walk, started: std::time::Instant) {
@@ -124,17 +133,67 @@ fn main() -> Result<()> {
 
     match command {
         "scan" => {
+            let fast = rest.iter().any(|arg| arg == "--mft");
             let root = rest
-                .first()
+                .iter()
+                .find(|arg| arg.as_str() != "--mft")
                 .map(PathBuf::from)
-                .context("usage: filexd scan <folder>")?;
+                .context("usage: filexd scan <folder> [--mft]")?;
             let budget = filex_core::default_budget(&root);
-            let report = index::scan(&mut conn, &root, &data, budget)?;
+            let report = if fast {
+                let volume = volume_of(&root)
+                    .context("the MFT fast path needs a folder on a drive letter")?;
+                let report = mft::scan_mft(&mut conn, &root, &data, budget)?;
+                refresh_all(&mut conn)?;
+                println!(
+                    "scanned {} files: {} new, {} changed, {} moved, {} gone (MFT fast path on {volume}:)",
+                    report.scanned, report.added, report.changed, report.moved, report.missing
+                );
+                return Ok(());
+            } else {
+                index::scan(&mut conn, &root, &data, budget)?
+            };
             refresh_all(&mut conn)?;
             println!(
                 "scanned {} files: {} new, {} changed, {} moved, {} gone",
                 report.scanned, report.added, report.changed, report.moved, report.missing
             );
+        }
+
+        "check" => {
+            let report = check::nightly(&conn, db::now())?;
+            println!(
+                "checked {} watched folders: {} files on disk, {} changed, {} on disk not indexed, {} indexed gone",
+                report.roots,
+                report.scanned,
+                report.changed,
+                report.on_disk_missing.len(),
+                report.in_index_gone.len()
+            );
+            if !report.on_disk_missing.is_empty() {
+                println!("on disk, not in the index:");
+                for path in report.on_disk_missing.iter().take(10) {
+                    println!("  {path}");
+                }
+            }
+            if !report.in_index_gone.is_empty() {
+                println!("in the index, gone from disk:");
+                for path in report.in_index_gone.iter().take(10) {
+                    println!("  {path}");
+                }
+            }
+            println!("this report fixes nothing; it only says what differs.");
+        }
+
+        "crash-probe" => {
+            let phase = rest
+                .first()
+                .context("usage: filexd crash-probe <scan|write|checkpoint> <dir>")?;
+            let dir = rest
+                .get(1)
+                .map(PathBuf::from)
+                .context("usage: filexd crash-probe <scan|write|checkpoint> <dir>")?;
+            return crash_probe(&mut conn, phase, &dir);
         }
 
         "journal" => {
@@ -286,6 +345,9 @@ fn main() -> Result<()> {
                 ),
                 watch::Start::Rescan { .. } => {}
             }
+            if up.long_absence {
+                println!("long absence: walked all watched folders");
+            }
             if let Some(gap) = &up.gap {
                 println!("{gap}");
             }
@@ -342,6 +404,9 @@ fn main() -> Result<()> {
                 .context("another Filex watcher is running; stop it first")?;
             let mut reader = usn::Reader::open(volume)?;
             let up = watch::catch_up(&mut conn, &data, &mut reader, volume)?;
+            if up.long_absence {
+                println!("long absence: walked all watched folders");
+            }
             if let Some(gap) = &up.gap {
                 println!("{gap}");
             }
@@ -499,26 +564,86 @@ fn main() -> Result<()> {
 
         "resume" => {
             let id: Option<i64> = rest.first().and_then(|n| n.parse().ok());
-            let session_id = match id {
-                Some(id) => id,
-                None => sessions::recent(&conn, 1)?
-                    .first()
-                    .map(|s| s.id)
-                    .context("no sessions yet")?,
+            let point = match id {
+                Some(id) => points::get(&conn, id)?,
+                None => points::last(&conn)?,
             };
-            let payload = sessions::resume_payload(&conn, session_id)?;
-            println!("{}", serde_json::to_string_pretty(&payload)?);
+            match point {
+                None => println!("no pause points yet"),
+                Some(point) => {
+                    println!("{}  {}", when(point.ts), point.label);
+                    if let Some(project) = &point.project {
+                        if project != &point.label {
+                            println!("  project: {project}");
+                        }
+                    }
+                    if let Some(note) = &point.note {
+                        println!("  note: {note}");
+                    }
+                    for file in &point.files {
+                        println!("  {file}");
+                    }
+                }
+            }
         }
 
         "search" => {
             let query = rest.join(" ");
-            let mut hits = timeline::search(&conn, &query, 20)?;
-            hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-            if hits.is_empty() {
+            let page = timeline::search_page(&conn, &query, 20, None)?;
+            if page.hits.is_empty() {
                 println!("no match for {query:?}");
             }
-            for hit in hits {
+            for hit in page.hits {
                 println!("{:.2}  {}", hit.score, hit.path);
+                let snippet = plain_snippet(&hit.snippet);
+                if !snippet.is_empty() {
+                    println!("      {snippet}");
+                }
+            }
+        }
+
+        "palette" => {
+            let words = rest.join(" ");
+            let groups = palette::query(&conn, &words, 8)?;
+            if !groups.files.is_empty() {
+                println!("files:");
+                for hit in &groups.files {
+                    match &hit.project {
+                        Some(project) if !project.is_empty() => {
+                            println!("  {}  [{project}]", hit.path)
+                        }
+                        _ => println!("  {}", hit.path),
+                    }
+                    let snippet = plain_snippet(&hit.snippet);
+                    if !snippet.is_empty() {
+                        println!("      {snippet}");
+                    }
+                }
+            }
+            if !groups.projects.is_empty() {
+                println!("projects:");
+                for project in &groups.projects {
+                    println!("  {}  {}", project.name, project.root);
+                }
+            }
+            if !groups.notes.is_empty() {
+                println!("notes:");
+                for note in &groups.notes {
+                    println!("  {}  {}", when(note.ts), note.text);
+                }
+            }
+            if !groups.actions.is_empty() {
+                println!("actions:");
+                for action in &groups.actions {
+                    println!("  {}", action.label);
+                }
+            }
+            if groups.files.is_empty()
+                && groups.projects.is_empty()
+                && groups.notes.is_empty()
+                && groups.actions.is_empty()
+            {
+                println!("nothing matches");
             }
         }
 
@@ -536,6 +661,22 @@ fn main() -> Result<()> {
         }
 
         "wake" => {
+            if rest.iter().any(|arg| arg == "--history") {
+                let history = wake::history(&conn, 50)?;
+                if history.is_empty() {
+                    println!("no wake decisions yet");
+                }
+                for card in history {
+                    println!(
+                        "{}  {:<8}  snoozes {}  {}",
+                        card.decided_at.map(when).unwrap_or_else(|| "-".into()),
+                        card.state,
+                        card.snoozes,
+                        card.path
+                    );
+                }
+                return Ok(());
+            }
             let limit: usize = rest.first().and_then(|n| n.parse().ok()).unwrap_or(wake::WEEKLY_CARDS);
             let cards = wake::queue(&conn, limit)?;
             if cards.is_empty() {
@@ -549,6 +690,81 @@ fn main() -> Result<()> {
                     card.project.unwrap_or_else(|| "loose".into()),
                     card.path.display()
                 );
+            }
+        }
+
+        "today" => {
+            let view = today::snapshot(&conn, db::now())?;
+            println!("continue:");
+            if view.continue_cards.is_empty() {
+                println!("  nothing yet");
+            }
+            for card in &view.continue_cards {
+                println!(
+                    "  {:<22} {:<5.2}  last alive {}  {}",
+                    card.name,
+                    card.score,
+                    when(card.last_alive),
+                    card.root
+                );
+            }
+            println!("alive:");
+            if view.alive.is_empty() {
+                println!("  nothing alive this week");
+            }
+            for card in &view.alive {
+                println!("  {:<22} last alive {}", card.name, when(card.last_alive));
+            }
+            println!("changed today:");
+            if view.changed_today.is_empty() {
+                println!("  no changes in the last day");
+            }
+            for file in &view.changed_today {
+                println!(
+                    "  {}  {:<7} {:<16} {}",
+                    when(file.ts),
+                    file.kind,
+                    file.project.as_deref().unwrap_or("loose"),
+                    file.path
+                );
+            }
+            println!("wake:");
+            if view.wake.is_empty() {
+                println!("  nothing waiting");
+            }
+            for card in &view.wake {
+                println!("  [{}]  {}", card.id, card.path.display());
+            }
+        }
+
+        "rescue" => {
+            let report = rescue::report(&conn, db::now())?;
+            println!("missing:");
+            if report.missing.is_empty() {
+                println!("  nothing missing");
+            }
+            for file in &report.missing {
+                println!(
+                    "  {}  {:<8} {:<16} {}",
+                    when(file.last_seen),
+                    file.kind,
+                    file.project.as_deref().unwrap_or("loose"),
+                    file.path
+                );
+            }
+            println!("no copy marks:");
+            if report.no_copy.is_empty() {
+                println!("  none");
+            }
+            for mark in &report.no_copy {
+                println!("  {}  {:<8} {}", when(mark.ts), mark.kind, mark.path);
+            }
+            println!("next five cards (default answer: let go):");
+            if report.next_cards.is_empty() {
+                println!("  nothing waiting");
+            }
+            for card in &report.next_cards {
+                println!("  [{}]  {}", card.id, card.path.display());
             }
         }
 
@@ -584,35 +800,60 @@ fn main() -> Result<()> {
         }
 
         "pause" => {
-            sessions::rebuild_default(&mut conn)?;
-            let last = sessions::recent(&conn, 1)?.into_iter().next().context("nothing to pause")?;
-            let payload = sessions::resume_payload(&conn, last.id)?;
-            conn.execute(
-                "INSERT INTO resume_points(ts, session_id, project_id, payload) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![db::now(), last.id, last.project_id, serde_json::to_string(&payload)?],
-            )?;
-            println!("paused: {} at {}", last.label, when(last.start));
-        }
-
-        "points" => {
-            let mut stmt = conn.prepare(
-                "SELECT id, ts, payload FROM resume_points ORDER BY ts DESC LIMIT 10",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
-            })?;
-            for row in rows {
-                let (id, ts, payload) = row?;
-                let value: serde_json::Value = serde_json::from_str(&payload).unwrap_or_default();
-                let count = value["files"].as_array().map(|a| a.len()).unwrap_or(0);
-                println!("[{id}]  {}  {count} files", when(ts));
+            let words = rest.join(" ");
+            let intent = if words.trim().is_empty() {
+                None
+            } else {
+                Some(words.trim().to_string())
+            };
+            let point = points::pause(&mut conn, db::now(), intent.as_deref())?;
+            println!("paused: {} at {}", point.label, when(point.ts));
+            if let Some(note) = &point.note {
+                println!("  {note}");
             }
         }
 
-        "undo" => match ledger::undo_last(&mut conn, 10)? {
-            Some(message) => println!("{message}"),
+        "points" => {
+            let list = points::list(&conn, 10)?;
+            if list.is_empty() {
+                println!("no pause points yet");
+            }
+            for point in list {
+                println!(
+                    "[{}]  {}  {}  {} files  {}",
+                    point.id,
+                    when(point.ts),
+                    point.label,
+                    point.files.len(),
+                    point.note.as_deref().unwrap_or("")
+                );
+            }
+        }
+
+        "undo" => match undo::undo_last(&mut conn, &data)? {
+            Some(outcome) => println!("{}", outcome.message),
             None => println!("nothing to undo"),
         },
+
+        "clock" => {
+            if rest.iter().any(|arg| arg == "--once") {
+                let ts = number_after(rest, "--now")
+                    .map(|value| value as i64)
+                    .unwrap_or_else(db::now);
+                let jobs = clock::run_due_with(&conn, &data, ts)?;
+                if jobs.is_empty() {
+                    println!("nothing due");
+                } else {
+                    println!("ran: {}", jobs.join(", "));
+                }
+            } else {
+                println!("clock running: rank hourly, wake weekly, nightly check and prune nightly");
+                let _handle = clock::spawn(db_path(), 60);
+                loop {
+                    std::thread::park();
+                }
+            }
+        }
 
         "log" => {
             for entry in ledger::recent(&conn, 20)? {
@@ -640,11 +881,21 @@ fn main() -> Result<()> {
         }
 
         "restore" => {
-            let id: i64 = rest
+            let preview_only = rest.iter().any(|arg| arg == "--preview");
+            let args: Vec<&String> = rest.iter().filter(|arg| arg.as_str() != "--preview").collect();
+            let id: i64 = args
                 .first()
                 .and_then(|n| n.parse().ok())
-                .context("usage: filexd restore <snapshot id> <path>")?;
-            let dest = rest.get(1).map(PathBuf::from).context("give a destination path")?;
+                .context("usage: filexd restore [--preview] <snapshot id> <path>")?;
+            let dest = args
+                .get(1)
+                .map(PathBuf::from)
+                .context("give a destination path")?;
+            let preview = snapshots::preview(&conn, &data, id, &dest)?;
+            println!("{}", preview.summary());
+            if preview_only {
+                return Ok(());
+            }
             let bytes = snapshots::restore(&conn, &data, id, &dest)?;
             println!("wrote {bytes} bytes to {}", dest.display());
         }
@@ -665,12 +916,13 @@ fn main() -> Result<()> {
             println!(
                 "filexd — Filex command line\n\
                  \n\
-                 scan <folder>            index a folder\n\
+                 scan <folder> [--mft]    index a folder (--mft uses the MFT fast path)\n\
                  rescan [folder]          walk queued or named dirty branches\n\
+                 check                    nightly disk-versus-index walk (reports only)\n\
                  journal [--tail N]       the NTFS change journal\n\
                  journal --read           catch up from the stored cursor\n\
                  journal --all            read the whole journal and time it (the cursor stays)\n\
-                 catchup                  catch up from the stored cursor, a gap walks the folders\n\
+                 catchup                  catch up from the stored cursor, a gap or long absence walks the folders\n\
                  watch [--once] [--verbose] [--seconds N] [--wait MS]\n\
                                           live: journal changes become rows and ledger lines\n\
                  watch --fallback <folder> [--seconds N]\n\
@@ -681,19 +933,26 @@ fn main() -> Result<()> {
                                           names a scan and the watcher skip\n\
                  projects                 list projects\n\
                  timeline [n]             recent sessions\n\
-                 resume [session id]      what was open then\n\
+                 resume [point id]        what was open at a pause point\n\
                  search <words>           search text and names\n\
+                 palette <words>          grouped files, projects, notes, actions\n\
                  note <one line>          save an idea now\n\
                  notes                    recent notes\n\
                  wake [n]                 cards that went quiet\n\
+                 wake --history           past wake decisions\n\
                  answer <id> keep|snooze|drop\n\
+                 today                    continue, alive, changed today, wake\n\
+                 rescue                   missing files, no copy marks, next cards\n\
                  rank                     show the ranking\n\
-                 pause                    save this moment\n\
+                 pause [one line]         save this moment and one line of intent\n\
                  points                   saved moments\n\
-                 undo                     move the last moved file back\n\
+                 undo                     undo the last ledger line\n\
+                 clock [--once] [--now TS]\n\
+                                          periodic jobs: rank hourly, wake weekly, check and prune nightly\n\
                  log                      what happened lately\n\
                  snapshots [file id]      saved copies\n\
-                 restore <id> <path>      put a copy back\n\
+                 restore [--preview] <id> <path>\n\
+                                          show what comes back, then put a copy back\n\
                  stats                    counts\n\
                  where                    paths"
             );
@@ -706,4 +965,83 @@ fn main() -> Result<()> {
 #[allow(dead_code)]
 fn exists(path: &Path) -> bool {
     path.exists()
+}
+
+/// The drive letter of a folder, for the volume-level calls.
+fn volume_of(path: &Path) -> Option<char> {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if chars.next() == Some(':') && first.is_ascii_alphabetic() {
+        Some(first.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// Writes in a loop until the parent test kills this process. Used only by the
+/// crash test: a real kill in the middle of a scan, a write or a checkpoint.
+fn crash_probe(conn: &mut Connection, phase: &str, dir: &Path) -> Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let data = filex_core::data_dir();
+    let budget = filex_core::default_budget(dir);
+    let limit: usize = std::env::var("FILEX_CRASH_LIMIT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
+    let mut ready = false;
+    for round in 0..limit {
+        match phase {
+            "scan" => {
+                for i in 0..6 {
+                    let extra = dir.join(format!("s-{i}.txt"));
+                    let _ = std::fs::write(
+                        &extra,
+                        format!("round {round} file {i} {}\n", "x".repeat((round + i) % 41)),
+                    );
+                }
+                let _ = index::scan(conn, dir, &data, budget);
+                if round % 3 == 0 {
+                    let _ = std::fs::remove_file(dir.join(format!("s-{}.txt", round % 6)));
+                }
+            }
+            "checkpoint" => {
+                for i in 0..12 {
+                    let file = dir.join(format!("c-{i}.txt"));
+                    let _ = std::fs::write(
+                        &file,
+                        format!(
+                            "round {round} file {i} {}\n",
+                            "y".repeat((round * 3 + i) % 53)
+                        ),
+                    );
+                }
+                let _ = index::scan(conn, dir, &data, budget);
+            }
+            "write" => {
+                let tx = conn.transaction()?;
+                for i in 0..100 {
+                    tx.execute(
+                        "INSERT INTO events(ts, kind, source, path) VALUES (?1, 'write', 'crash', ?2)",
+                        rusqlite::params![
+                            db::now(),
+                            dir.join(format!("w-{round}-{i}.txt")).to_string_lossy()
+                        ],
+                    )?;
+                }
+                tx.commit()?;
+            }
+            other => anyhow::bail!(
+                "unknown crash-probe phase {other}; use scan, write or checkpoint"
+            ),
+        }
+        if !ready {
+            ready = true;
+            println!("ready");
+            let _ = std::io::stdout().flush();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Ok(())
 }

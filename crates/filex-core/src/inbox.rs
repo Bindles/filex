@@ -1,6 +1,7 @@
 //! Inbox: one line, anywhere, saved before you can forget it.
 
 use crate::db::now;
+use crate::index;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::io::Write;
@@ -41,12 +42,30 @@ pub fn capture(
          VALUES (?1, 'note', 'user', ?2, ?3)",
         params![ts, project_id, path.to_string_lossy()],
     )?;
-    conn.execute("DELETE FROM files_fts WHERE path = ?1", params![path.to_string_lossy()])?;
+
+    // The note file is a row of the index, so search finds it at once and the
+    // search row stays keyed by the file id like every other row.
+    let path_text = path.to_string_lossy().to_string();
     let body = std::fs::read_to_string(&path).unwrap_or_default();
+    let size = body.len() as i64;
+    // The note file is not under a project root, so its row has no project;
+    // the inbox table keeps the project link for the Project screen.
     conn.execute(
-        "INSERT INTO files_fts(path, body) VALUES (?1, ?2)",
-        params![path.to_string_lossy(), body],
+        "INSERT INTO files(fid, path, size, mtime, ext, first_seen, last_seen, missing)
+         VALUES (?1, ?2, ?3, ?4, 'md', ?4, ?4, 0)
+         ON CONFLICT(path) DO UPDATE SET
+             size = excluded.size,
+             mtime = excluded.mtime,
+             last_seen = excluded.last_seen,
+             missing = 0",
+        params![format!("note:{month}"), path_text, size, ts],
     )?;
+    let file_id: i64 = conn.query_row(
+        "SELECT id FROM files WHERE path = ?1",
+        params![path_text],
+        |r| r.get(0),
+    )?;
+    index::index_fts(conn, file_id, &path_text, &body)?;
 
     Ok(path)
 }

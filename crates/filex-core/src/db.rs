@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS files (
     pinned      INTEGER NOT NULL DEFAULT 0,
     first_seen  INTEGER NOT NULL,
     last_seen   INTEGER NOT NULL,
-    missing     INTEGER NOT NULL DEFAULT 0
+    missing     INTEGER NOT NULL DEFAULT 0,
+    score       REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS files_fid ON files(fid);
 CREATE INDEX IF NOT EXISTS files_project ON files(project_id);
@@ -149,7 +150,39 @@ pub fn init(conn: &Connection) -> Result<()> {
     tune(conn);
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA).context("create schema")?;
+    search_index(conn)?;
     key_the_search_table(conn)?;
+    Ok(())
+}
+
+/// The search index: `files(missing, score DESC, last_seen DESC, id DESC)`.
+/// Search drives from this index in order and checks FTS5 membership, so it
+/// stops after 50 hits instead of sorting every match. An older database gets
+/// the `score` column here, filled from rank when rank has rows.
+fn search_index(conn: &Connection) -> Result<()> {
+    let has_score = {
+        let mut stmt = conn.prepare("PRAGMA table_info(files)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == "score" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_score {
+        conn.execute_batch("ALTER TABLE files ADD COLUMN score REAL NOT NULL DEFAULT 0")?;
+        conn.execute_batch(
+            "UPDATE files SET score = COALESCE(
+                 (SELECT r.score FROM rank r WHERE r.target_kind = 'file' AND r.target_id = files.id), 0)",
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS files_ranked
+             ON files(missing, score DESC, last_seen DESC, id DESC);
+         DROP INDEX IF EXISTS files_order;",
+    )?;
     Ok(())
 }
 

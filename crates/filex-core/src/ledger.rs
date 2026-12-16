@@ -33,8 +33,15 @@ pub fn recent(conn: &Connection, limit: usize) -> Result<Vec<Entry>> {
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// Moves the last recorded move back. Returns what it did, or `None`.
+/// Undoes the newest ledger line of any kind. Returns what it did, or `None`.
 pub fn undo_last(conn: &mut Connection, limit: usize) -> Result<Option<String>> {
+    let _ = limit;
+    Ok(crate::undo::undo_last(conn, &crate::data_dir())?.map(|outcome| outcome.message))
+}
+
+/// Moves the last recorded move back. Kept for older callers; undo_last covers every kind.
+#[allow(dead_code)]
+pub fn undo_last_move(conn: &mut Connection, limit: usize) -> Result<Option<String>> {
     let last_undo: i64 = db::get_meta(conn, "last_undo")?
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);

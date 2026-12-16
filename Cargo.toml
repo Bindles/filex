@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/filex-core", "crates/filex-cli", "crates/filex-app", "crates/filex-bench"]
+members = ["crates/filex-core", "crates/filex-cli", "crates/filex-app", "crates/filex-bench", "crates/gpui-panes"]
 
 [workspace.package]
 version = "0.1.0"

@@ -83,10 +83,18 @@ pub(crate) fn add_event(
     path: &str,
     from_path: Option<&str>,
 ) -> Result<()> {
+    // Attribution: the live foreground process when there is one, else a
+    // content signature, else `unknown`. Only change lines carry a writer.
+    let writer = if matches!(kind, "write" | "move" | "rename" | "create" | "delete") {
+        let process = crate::foreground::current_process();
+        Some(crate::writer::attribute(Some(Path::new(path)), process.as_deref()))
+    } else {
+        None
+    };
     conn.execute(
-        "INSERT INTO events(ts, kind, source, file_id, project_id, path, from_path)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![ts, kind, source, file_id, project_id, path, from_path],
+        "INSERT INTO events(ts, kind, source, file_id, project_id, path, from_path, writer)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![ts, kind, source, file_id, project_id, path, from_path, writer],
     )?;
     Ok(())
 }
@@ -285,6 +293,14 @@ pub(crate) fn rescan_branch(conn: &mut Connection, root: &Path, data_dir: &Path)
     scan_with(conn, root, data_dir, budget, false)
 }
 
+/// One file the walk, or the MFT fast path, has found and measured.
+pub(crate) struct ScannedFile {
+    pub path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub fid: String,
+}
+
 fn scan_with(
     conn: &mut Connection,
     root: &Path,
@@ -294,38 +310,10 @@ fn scan_with(
 ) -> Result<Report> {
     let plain_root = plain(root);
     let root = plain_root.as_path();
-    projects::resolve(conn, root, 4)?;
     // Read once: the walk must not query for every folder it meets.
     let patterns = exclusions(conn)?;
 
-    let ts = now();
-    let mut report = Report {
-        scanned: 0,
-        added: 0,
-        changed: 0,
-        moved: 0,
-        missing: 0,
-    };
-    let mut seen: HashSet<String> = HashSet::new();
-
-    let roots: Vec<(String, i64)> = {
-        let mut list: Vec<(String, i64)> = projects::all(conn)?
-            .into_iter()
-            .map(|p| (p.root.to_string_lossy().to_lowercase(), p.id))
-            .collect();
-        list.sort_by_key(|(r, _)| std::cmp::Reverse(r.len()));
-        list
-    };
-
-    let tx = conn.transaction()?;
-    // Set when the search table was rebuilt: every file needs its text again,
-    // wherever it lives, not just under this root. One pass, one time.
-    let refill = db::get_meta(&tx, "fts_dirty")?.as_deref() == Some("1");
-    if refill {
-        refill_search(&tx)?;
-    }
-
-    for entry in walkdir::WalkDir::new(root)
+    let entries = walkdir::WalkDir::new(root)
         .max_depth(12)
         .into_iter()
         .filter_entry(|e| {
@@ -340,34 +328,123 @@ fn scan_with(
                         .unwrap_or(false))
         })
         .filter_map(|e| e.ok())
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        let size = meta.len() as i64;
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|entry| {
+            let path = entry.path();
+            let meta = entry.metadata().ok()?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let fid = fsid::file_id(path).unwrap_or_else(|| fsid::fallback_id(path));
+            Some(ScannedFile {
+                path: path.to_string_lossy().to_string(),
+                size: meta.len() as i64,
+                mtime,
+                fid,
+            })
+        });
 
-        let path_str = path.to_string_lossy().to_string();
+    scan_files(conn, root, data_dir, budget, remember, entries)
+}
+
+/// The shared scan body: a list of found files becomes rows, events, search
+/// rows and copies. The plain walk and the MFT fast path both end here, so
+/// they cannot drift apart.
+pub(crate) fn scan_files<I>(
+    conn: &mut Connection,
+    root: &Path,
+    data_dir: &Path,
+    budget: i64,
+    remember: bool,
+    entries: I,
+) -> Result<Report>
+where
+    I: IntoIterator<Item = ScannedFile>,
+{
+    let plain_root = plain(root);
+    let root = plain_root.as_path();
+    projects::resolve(conn, root, 4)?;
+    let patterns = exclusions(conn)?;
+
+    let ts = now();
+    let mut report = Report {
+        scanned: 0,
+        added: 0,
+        changed: 0,
+        moved: 0,
+        missing: 0,
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // Project lookup: one map from root (lower case, no trailing slash) to id.
+    // Testing every project against every file is quadratic: 20,000 projects ×
+    // 1,000,000 files. Walking up the file's parents costs a few map lookups.
+    let roots: std::collections::HashMap<String, (usize, i64)> = {
+        let mut map: std::collections::HashMap<String, (usize, i64)> =
+            std::collections::HashMap::new();
+        for p in projects::all(conn)? {
+            let full = p.root.to_string_lossy().to_lowercase();
+            let root = if full.len() > 3 {
+                full.trim_end_matches('\\').trim_end_matches('/')
+            } else {
+                full.as_str()
+            };
+            let len = root.len();
+            map.entry(root.to_string())
+                .and_modify(|(best, id)| {
+                    if len > *best {
+                        *best = len;
+                        *id = p.id;
+                    }
+                })
+                .or_insert((len, p.id));
+        }
+        map
+    };
+    let project_of = |path_lower: &str| -> Option<i64> {
+        let mut at = path_lower.len();
+        loop {
+            let cut = path_lower[..at].rfind(|c| c == '\\' || c == '/')?;
+            if cut == 0 {
+                return None;
+            }
+            let dir = &path_lower[..cut];
+            if let Some((_, id)) = roots.get(dir) {
+                return Some(*id);
+            }
+            if cut <= 2 {
+                return None;
+            }
+            at = cut;
+        }
+    };
+
+    let tx = conn.transaction()?;
+    // Set when the search table was rebuilt: every file needs its text again,
+    // wherever it lives, not just under this root. One pass, one time.
+    let refill = db::get_meta(&tx, "fts_dirty")?.as_deref() == Some("1");
+    if refill {
+        refill_search(&tx)?;
+    }
+
+    for entry in entries {
+        let path_str = entry.path;
+        let size = entry.size;
+        let mtime = entry.mtime;
+        let fid = entry.fid;
+        let path = Path::new(&path_str);
         if excluded(&path_str, &patterns) {
             continue;
         }
         let lower = path_str.to_lowercase();
-        let project_id = roots
-            .iter()
-            .find(|(r, _)| lower.starts_with(r))
-            .map(|(_, id)| *id);
+        let project_id = project_of(&lower);
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        let fid = fsid::file_id(path).unwrap_or_else(|| fsid::fallback_id(path));
 
         report.scanned += 1;
         seen.insert(path_str.clone());
@@ -397,7 +474,9 @@ fn scan_with(
                 continue;
             }
             // A real change: keep a copy of the bytes as they are now.
-            snapshots::checkpoint(&tx, data_dir, id, path, size, "change")?;
+            snapshots::checkpoint_with_budget(
+                &tx, data_dir, id, path, size, "change", budget,
+            )?;
             tx.execute(
                 "UPDATE files SET size = ?1, mtime = ?2, hash = ?3, last_seen = ?4,
                  missing = 0, ext = ?5, fid = ?6, project_id = ?7 WHERE id = ?8",

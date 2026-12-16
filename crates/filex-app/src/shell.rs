@@ -44,7 +44,11 @@ const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
 const VK_SPACE: u32 = 0x20;
-const HOTKEY_ID: i32 = 1;
+const VK_P: u32 = 0x50;
+const VK_R: u32 = 0x52;
+const HOTKEY_OPEN: i32 = 1;
+const HOTKEY_PAUSE: i32 = 2;
+const HOTKEY_RESUME: i32 = 3;
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
@@ -139,16 +143,36 @@ extern "system" {
     fn SetForegroundWindow(hwnd: Handle) -> i32;
 }
 
+/// What the shell asks the window to do. Open and Resume both bring it back.
+pub struct Callbacks {
+    pub open: fn(&mut App),
+    pub pause: fn(&mut App),
+    pub resume: fn(&mut App),
+    pub inbox: fn(&mut App),
+    pub quit: fn(&mut App),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestKind {
+    Open,
+    Resume,
+    Inbox,
+}
+
 struct ShellState {
     app: AsyncApp,
     hwnd: Handle,
     open: fn(&mut App),
+    pause: fn(&mut App),
+    resume: fn(&mut App),
+    inbox: fn(&mut App),
     quit: fn(&mut App),
 }
 
 thread_local! {
     static STATE: RefCell<Option<ShellState>> = const { RefCell::new(None) };
     static REQUEST: RefCell<Option<Instant>> = const { RefCell::new(None) };
+    static KIND: RefCell<Option<RequestKind>> = const { RefCell::new(None) };
 }
 
 /// One process holds the named mutex. The handle closes when this value drops.
@@ -216,7 +240,7 @@ pub fn wake_existing() -> bool {
 
 /// Builds the hidden shell window, adds the tray icon and registers the
 /// global hotkey. Must run on the thread that runs the GPUI message loop.
-pub fn install(app: AsyncApp, open: fn(&mut App), quit: fn(&mut App)) {
+pub fn install(app: AsyncApp, callbacks: Callbacks) {
     let hwnd = unsafe { create_shell_window() };
     if hwnd.is_null() {
         eprintln!("shell: cannot create the shell window: error {}", unsafe {
@@ -225,29 +249,36 @@ pub fn install(app: AsyncApp, open: fn(&mut App), quit: fn(&mut App)) {
         return;
     }
     let tray = add_tray(hwnd);
-    let hotkey = unsafe {
-        RegisterHotKey(
-            hwnd,
-            HOTKEY_ID,
-            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-            VK_SPACE,
-        ) != 0
-    };
-    if !hotkey {
-        eprintln!(
-            "shell: Ctrl+Shift+Space is already taken: error {}",
-            unsafe { GetLastError() }
-        );
-    }
-    println!("tray_ready={tray} hotkey_ready={hotkey}");
+    let hotkey = register_hotkey(hwnd, HOTKEY_OPEN, VK_SPACE, "Ctrl+Shift+Space");
+    let pause = register_hotkey(hwnd, HOTKEY_PAUSE, VK_P, "Ctrl+Shift+P");
+    let resume = register_hotkey(hwnd, HOTKEY_RESUME, VK_R, "Ctrl+Shift+R");
+    println!(
+        "tray_ready={tray} hotkey_ready={hotkey} hotkey_pause_ready={pause} hotkey_resume_ready={resume}"
+    );
     STATE.with(|cell| {
         *cell.borrow_mut() = Some(ShellState {
             app,
             hwnd,
-            open,
-            quit,
+            open: callbacks.open,
+            pause: callbacks.pause,
+            resume: callbacks.resume,
+            inbox: callbacks.inbox,
+            quit: callbacks.quit,
         })
     });
+}
+
+fn register_hotkey(hwnd: Handle, id: i32, key: u32, name: &str) -> bool {
+    let ok = unsafe {
+        RegisterHotKey(hwnd, id, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, key) != 0
+    };
+    if !ok {
+        eprintln!(
+            "shell: {name} is already taken: error {}",
+            unsafe { GetLastError() }
+        );
+    }
+    ok
 }
 
 /// The moment a shell action asked for the window, if one did.
@@ -255,13 +286,20 @@ pub fn take_request() -> Option<Instant> {
     REQUEST.with(|slot| slot.borrow_mut().take())
 }
 
-/// Removes the tray icon, unregisters the hotkey and destroys the hidden window.
+/// Why the shell asked for the window. `None` means no answer is waiting.
+pub fn take_kind() -> Option<RequestKind> {
+    KIND.with(|slot| slot.borrow_mut().take())
+}
+
+/// Removes the tray icon, unregisters the keys and destroys the hidden window.
 pub fn cleanup() {
     let state = STATE.with(|cell| cell.borrow_mut().take());
     if let Some(state) = state {
         unsafe {
             remove_tray(state.hwnd);
-            UnregisterHotKey(state.hwnd, HOTKEY_ID);
+            UnregisterHotKey(state.hwnd, HOTKEY_OPEN);
+            UnregisterHotKey(state.hwnd, HOTKEY_PAUSE);
+            UnregisterHotKey(state.hwnd, HOTKEY_RESUME);
             if !state.hwnd.is_null() {
                 DestroyWindow(state.hwnd);
             }
@@ -269,36 +307,52 @@ pub fn cleanup() {
     }
 }
 
-fn request_open() {
-    let pair = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.app.clone(), state.open))
+fn call(target: fn(&mut App)) {
+    let app = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.app.clone()));
+    if let Some(app) = app {
+        app.update(|cx| target(cx));
+    }
+}
+
+fn request_open(kind: RequestKind) {
+    let target = STATE.with(|cell| {
+        cell.borrow().as_ref().map(|state| match kind {
+            RequestKind::Open => state.open,
+            RequestKind::Resume => state.resume,
+            RequestKind::Inbox => state.inbox,
+        })
     });
-    let Some((app, open)) = pair else {
+    let Some(target) = target else {
         return;
     };
     REQUEST.with(|slot| *slot.borrow_mut() = Some(Instant::now()));
-    app.update(|cx| open(cx));
+    KIND.with(|slot| *slot.borrow_mut() = Some(kind));
+    call(target);
+}
+
+fn request_pause() {
+    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.pause));
+    if let Some(target) = target {
+        call(target);
+    }
+}
+
+fn request_inbox() {
+    request_open(RequestKind::Inbox);
 }
 
 fn request_quit() {
-    let pair = STATE.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map(|state| (state.app.clone(), state.quit))
-    });
-    let Some((app, quit)) = pair else {
-        return;
-    };
-    app.update(|cx| quit(cx));
+    let target = STATE.with(|cell| cell.borrow().as_ref().map(|state| state.quit));
+    if let Some(target) = target {
+        call(target);
+    }
 }
 
 fn handle_command(id: u32) {
     match id {
-        ID_OPEN => request_open(),
-        // Pause and Resume are placeholders until W5, when the state exists.
-        ID_PAUSE | ID_RESUME => {}
+        ID_OPEN => request_open(RequestKind::Open),
+        ID_PAUSE => request_pause(),
+        ID_RESUME => request_open(RequestKind::Resume),
         ID_QUIT => request_quit(),
         _ => {}
     }
@@ -316,18 +370,9 @@ fn show_menu(hwnd: Handle) {
         let quit = wide("Quit");
         AppendMenuW(menu, MF_STRING, ID_OPEN as usize, open.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            menu,
-            MF_STRING | MF_GRAYED,
-            ID_PAUSE as usize,
-            pause.as_ptr(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | MF_GRAYED,
-            ID_RESUME as usize,
-            resume.as_ptr(),
-        );
+        AppendMenuW(menu, MF_STRING, ID_PAUSE as usize, pause.as_ptr());
+        AppendMenuW(menu, MF_STRING, ID_RESUME as usize, resume.as_ptr());
+        let _ = MF_GRAYED;
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, ID_QUIT as usize, quit.as_ptr());
         let mut point = Point { x: 0, y: 0 };
@@ -359,19 +404,23 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAY => {
             let event = (lparam as usize & 0xffff) as u32;
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
-                request_open();
+                request_open(RequestKind::Open);
             } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
                 show_menu(hwnd);
             }
             0
         }
         WM_SHOW => {
-            request_open();
+            request_open(RequestKind::Open);
             0
         }
         WM_HOTKEY => {
-            if wparam == HOTKEY_ID as usize {
-                request_open();
+            match wparam as i32 {
+                // Ctrl+Shift+Space is the Inbox line (DESIGN section 12).
+                HOTKEY_OPEN => request_inbox(),
+                HOTKEY_PAUSE => request_pause(),
+                HOTKEY_RESUME => request_open(RequestKind::Resume),
+                _ => {}
             }
             0
         }
@@ -431,7 +480,7 @@ fn tray_data(hwnd: Handle) -> NotifyIconDataW {
     data.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.callback_message = WM_TRAY;
     data.h_icon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION as *const u16) };
-    let tip = wide("Filex - Ctrl+Shift+Space");
+    let tip = wide("Filex - Ctrl+Shift+Space for a note");
     for (slot, unit) in data.tip.iter_mut().zip(tip).take(127) {
         *slot = unit;
     }

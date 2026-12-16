@@ -4,9 +4,8 @@
 //! Every measure is one JSON line on stdout. Notes go to stderr, so
 //! `filex-bench gate >> bench/results.jsonl` keeps only the numbers.
 //!
-//! Built: `make`, `scan`, `search`, `watch`, `gate`.
-//! The other commands in the plan arrive with their weeks: timeline in W7,
-//! rank in W10.
+//! Built: `make`, `scan`, `search`, `watch`, `timeline`, `rank`, `gate`.
+//! `scan --mft` times the NTFS master file table walk (W12).
 
 use anyhow::{bail, Context, Result};
 use filex_core::{db, index, timeline, usn, watch};
@@ -57,6 +56,8 @@ fn main() -> ExitCode {
         "scan" => parse(rest).and_then(|opts| cmd_scan(&opts)),
         "search" => parse(rest).and_then(|opts| cmd_search(&opts)),
         "watch" => parse(rest).and_then(|opts| cmd_watch(&opts)),
+        "timeline" => parse(rest).and_then(|opts| cmd_timeline(&opts)),
+        "rank" => parse(rest).and_then(|opts| cmd_rank(&opts)),
         "gate" => parse(rest).and_then(|opts| cmd_gate(&opts)),
         "help" | "--help" | "-h" => {
             help();
@@ -83,9 +84,11 @@ fn help() {
         "filex-bench — the speed guard
 
   make   [--files 100000] [--projects 300]   build the test corpus, once
-  scan                                      time a cold and a warm scan
+  scan [--mft]                              time a cold and a warm scan (or the MFT fast path)
   search [--queries 500]                    time the search, p50 and p95
   watch [--files 4000]                      write a burst, read it back, time the ledger
+  timeline [--pages 200]                    time keyset pages over 100,000 events
+  rank                                      time a full rank rescore on the index
   gate                                      measure, compare to the budgets, exit 1 on a miss
 
   --home <folder>      where the corpus and its index live (default: Filex data folder / bench)
@@ -103,6 +106,8 @@ struct Opts {
     files: Option<usize>,
     projects: Option<usize>,
     queries: Option<usize>,
+    pages: Option<usize>,
+    mft: bool,
     home: Option<PathBuf>,
     budgets: Option<PathBuf>,
     seen: Vec<String>,
@@ -113,6 +118,12 @@ fn parse(args: &[String]) -> Result<Opts> {
     let mut at = 0;
     while at < args.len() {
         let flag = args[at].as_str();
+        if flag == "--mft" {
+            opts.mft = true;
+            opts.seen.push(flag.to_string());
+            at += 1;
+            continue;
+        }
         let value = args
             .get(at + 1)
             .with_context(|| format!("{flag} needs a value"))?;
@@ -136,6 +147,13 @@ fn parse(args: &[String]) -> Result<Opts> {
                     value
                         .parse()
                         .with_context(|| format!("--queries {value}: not a number"))?,
+                )
+            }
+            "--pages" => {
+                opts.pages = Some(
+                    value
+                        .parse()
+                        .with_context(|| format!("--pages {value}: not a number"))?,
                 )
             }
             "--home" => opts.home = Some(PathBuf::from(value)),
@@ -396,7 +414,7 @@ fn scan_json(measure: &str, scan: &ScanResult) -> serde_json::Value {
 }
 
 fn cmd_scan(opts: &Opts) -> Result<ExitCode> {
-    opts.only(&["--home"])?;
+    opts.only(&["--home", "--mft"])?;
     let home = opts.home();
     let root = home.join("corpus");
     if !root.exists() {
@@ -404,6 +422,9 @@ fn cmd_scan(opts: &Opts) -> Result<ExitCode> {
             "no corpus at {}: run `filex-bench make` first",
             root.display()
         );
+    }
+    if opts.mft {
+        return cmd_scan_mft(&home, &root);
     }
     let db_file = home.join("scan.db");
 
@@ -427,6 +448,94 @@ fn cmd_scan(opts: &Opts) -> Result<ExitCode> {
         warm.report.changed
     );
 
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Times the MFT fast path on the same corpus, cold and warm.
+fn cmd_scan_mft(home: &Path, root: &Path) -> Result<ExitCode> {
+    let Some(volume) = volume_of(root) else {
+        bail!(
+            "{} has no drive letter, so the MFT fast path cannot be used",
+            root.display()
+        );
+    };
+    let db_file = home.join("scan.db");
+    let data_dir = home.join("data");
+    let budget = filex_core::default_budget(root);
+
+    // Check first: an unavailable MFT must not remove the existing index.
+    if !filex_core::mft::available(volume) {
+        eprintln!(
+            "the MFT fast path is not available on {volume} (needs a readable NTFS volume and Administrator rights; the plain walk still works)"
+        );
+        return Ok(ExitCode::from(2));
+    }
+
+    remove_index(&db_file)?;
+    let mut conn = db::open(&db_file)?;
+
+    eprintln!("cold: empty index, MFT walk on {volume}:");
+    let started = Instant::now();
+    let cold = filex_core::mft::scan_mft(&mut conn, root, &data_dir, budget)?;
+    let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let cold = ScanResult {
+        report: cold,
+        ms: cold_ms,
+    };
+    println!("{}", scan_json("scan_mft_cold", &cold));
+    eprintln!(
+        "  {} files in {:.1} s ({} new)",
+        cold.report.scanned,
+        cold.ms / 1000.0,
+        cold.report.added
+    );
+
+    let started = Instant::now();
+    let warm = filex_core::mft::scan_mft(&mut conn, root, &data_dir, budget)?;
+    let warm_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let warm = ScanResult {
+        report: warm,
+        ms: warm_ms,
+    };
+    println!("{}", scan_json("scan_mft_warm", &warm));
+    eprintln!(
+        "  {} files in {:.1} s ({} changed)",
+        warm.report.scanned,
+        warm.ms / 1000.0,
+        warm.report.changed
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+// ------------------------------------------------------------------- rank ---
+
+fn cmd_rank(opts: &Opts) -> Result<ExitCode> {
+    opts.only(&["--files", "--home"])?;
+    let home = opts.home();
+    let db_file = home.join("scan.db");
+    if !db_file.exists() {
+        bail!("no index: run `filex-bench scan` first");
+    }
+    let conn = db::open(&db_file)?;
+    let files: i64 = conn.query_row("SELECT COUNT(*) FROM files WHERE missing = 0", [], |row| {
+        row.get(0)
+    })?;
+    // One warm pass, then measure one real rescore.
+    let ts = db::now();
+    filex_core::rank::rescore(&conn, ts)?;
+    let started = Instant::now();
+    let written = filex_core::rank::rescore(&conn, ts)?;
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "{}",
+        json!({
+            "measure": "rank",
+            "files": files,
+            "written": written,
+            "ms": round(ms, 1),
+        })
+    );
+    eprintln!("rank rescore over {files} files: {ms:.1} ms ({written} rows)");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -749,6 +858,195 @@ fn cmd_watch(opts: &Opts) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+// ---------------------------------------------------------------- timeline ---
+
+const TIMELINE_EVENTS: usize = 100_000;
+const TIMELINE_PAGE: usize = 200;
+
+/// The timeline index: 100,000 events in 2,000 sessions and 50 projects,
+/// built once under the bench home. The same data on every run.
+fn timeline_db(home: &Path) -> Result<PathBuf> {
+    let db_file = home.join("timeline.db");
+    if db_file.exists() {
+        if let Ok(conn) = db::open(&db_file) {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+                .unwrap_or(0);
+            if count as usize >= TIMELINE_EVENTS {
+                return Ok(db_file);
+            }
+        }
+    }
+    remove_index(&db_file)?;
+    let mut conn = db::open(&db_file)?;
+    eprintln!("building {} timeline events at {}", TIMELINE_EVENTS, db_file.display());
+    let base: i64 = 1_760_000_000;
+    let projects = 50usize;
+    let sessions = 2_000usize;
+    let per_session = TIMELINE_EVENTS / sessions;
+    let spacing: i64 = 2_600; // starts every 43 minutes, 50 events a minute apart
+    let kinds = ["write", "write", "write", "move", "rename", "delete", "open"];
+    let writers = [Some("code"), Some("code"), Some("agent"), Some("script"), None];
+
+    {
+        let tx = conn.transaction()?;
+        for project in 0..projects {
+            tx.execute(
+                "INSERT INTO projects(id, name, root, marker, confidence, created_at)
+                 VALUES (?1, ?2, ?3, '.git', 1.0, ?4)",
+                (
+                    project as i64 + 1,
+                    format!("project-{project:04}"),
+                    format!("C:\\work\\project-{project:04}"),
+                    base,
+                ),
+            )?;
+        }
+        {
+        let mut insert_session = tx.prepare(
+            "INSERT INTO sessions(id, start, end, project_id, label, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1.0)",
+        )?;
+        let mut insert_event = tx.prepare(
+            "INSERT INTO events(ts, kind, source, project_id, path, from_path, session_id, writer)
+             VALUES (?1, ?2, 'journal', ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for session in 0..sessions {
+            let project = session % projects;
+            let start = base + session as i64 * spacing;
+            let end = start + (per_session as i64 - 1) * 60;
+            insert_session.execute((
+                session as i64 + 1,
+                start,
+                end,
+                project as i64 + 1,
+                format!("project-{project:04}"),
+            ))?;
+            for inside in 0..per_session {
+                let n = session * per_session + inside;
+                let ts = start + inside as i64 * 60;
+                let kind = kinds[n % kinds.len()];
+                let path = format!(
+                    "C:\\work\\project-{project:04}\\src\\file-{:06}.rs",
+                    n % 20_000
+                );
+                let from_path: Option<String> = if kind == "move" || kind == "rename" {
+                    Some(format!(
+                        "C:\\work\\project-{project:04}\\src\\old-{:06}.rs",
+                        n % 20_000
+                    ))
+                } else {
+                    None
+                };
+                insert_event.execute((
+                    ts,
+                    kind,
+                    project as i64 + 1,
+                    path,
+                    from_path,
+                    session as i64 + 1,
+                    writers[n % writers.len()],
+                ))?;
+            }
+        }
+        }
+        tx.commit()?;
+    }
+    Ok(db_file)
+}
+
+struct TimelineResult {
+    events: usize,
+    pages: usize,
+    page_size: usize,
+    rows: usize,
+    duplicates: usize,
+    times: Vec<f64>,
+}
+
+/// Reads pages of the Timeline with the keyset cursor, newest first. No row
+/// may appear twice, and every page is timed on its own.
+fn measure_timeline(home: &Path, pages: usize) -> Result<TimelineResult> {
+    let db_file = timeline_db(home)?;
+    let conn = db::open(&db_file)?;
+    let events = timeline::counts(&conn)?.3 as usize;
+
+    // Warm the page cache and the statement cache before timing.
+    let _ = timeline::events_page(&conn, TIMELINE_PAGE, None)?;
+
+    let mut cursor: Option<timeline::EventCursor> = None;
+    let mut times = Vec::with_capacity(pages);
+    let mut rows = 0usize;
+    let mut duplicates = 0usize;
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut ran = 0usize;
+
+    for _ in 0..pages {
+        let started = Instant::now();
+        let page = timeline::events_page(&conn, TIMELINE_PAGE, cursor.as_ref())?;
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        if page.rows.is_empty() {
+            break;
+        }
+        ran += 1;
+        for row in &page.rows {
+            rows += 1;
+            if !seen.insert(row.id) {
+                duplicates += 1;
+            }
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    Ok(TimelineResult {
+        events,
+        pages: ran,
+        page_size: TIMELINE_PAGE,
+        rows,
+        duplicates,
+        times,
+    })
+}
+
+fn timeline_json(timeline: &TimelineResult) -> serde_json::Value {
+    json!({
+        "measure": "timeline",
+        "events": timeline.events,
+        "pages": timeline.pages,
+        "page_size": timeline.page_size,
+        "rows": timeline.rows,
+        "duplicates": timeline.duplicates,
+        "p50_ms": round(percentile(&timeline.times, 50.0), 3),
+        "p95_ms": round(percentile(&timeline.times, 95.0), 3),
+        "max_ms": round(*timeline.times.last().unwrap_or(&0.0), 3),
+    })
+}
+
+fn cmd_timeline(opts: &Opts) -> Result<ExitCode> {
+    opts.only(&["--pages", "--home"])?;
+    let pages = opts.pages.unwrap_or(200).max(1);
+    let home = opts.home();
+    std::fs::create_dir_all(&home).context("make the bench folder")?;
+    let timeline = measure_timeline(&home, pages)?;
+    println!("{}", timeline_json(&timeline));
+    eprintln!(
+        "{} events, {} pages of {}: p50 {:.3} ms, p95 {:.3} ms, max {:.3} ms, {} rows, {} duplicates",
+        timeline.events,
+        timeline.pages,
+        timeline.page_size,
+        percentile(&timeline.times, 50.0),
+        percentile(&timeline.times, 95.0),
+        timeline.times.last().copied().unwrap_or(0.0),
+        timeline.rows,
+        timeline.duplicates
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 // ----------------------------------------------------------------- budgets ---
 
 struct Budgets {
@@ -901,6 +1199,7 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
     let burst = budgets.need("watch.burst_files")? as usize;
     let max_lost = budgets.need("watch.lost_events")?;
     let max_ledger = budgets.need("watch.change_to_ledger_ms")?;
+    let max_page = budgets.need("timeline.page_ms")?;
     let binary = binary_mb().context(
         "Filex.exe is not next to filex-bench, so the binary budget cannot be checked: run `cargo build --release`",
     )?;
@@ -920,6 +1219,9 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
     let watch = measure_watch(&home, burst)?;
     println!("{}", watch_json(&watch));
 
+    let timeline = measure_timeline(&home, 100)?;
+    println!("{}", timeline_json(&timeline));
+
     let hits_each = search.hits as f64 / search.queries.max(1) as f64;
     let checks = vec![
         Check::at_most("scan cold", cold.ms / 1000.0, max_scan_seconds, "s"),
@@ -935,6 +1237,10 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
         Check::at_most("watch lost", watch.lost as f64, max_lost, ""),
         Check::at_most("watch deleted", watch.delete_lost as f64, max_lost, ""),
         Check::at_most("watch ledger", watch.ledger_ms, max_ledger, "ms"),
+        // A page of the Timeline must fit inside one frame of a scroll.
+        Check::at_most("timeline page", percentile(&timeline.times, 95.0), max_page, "ms"),
+        // A keyset page that repeats a row is a broken page.
+        Check::at_most("timeline dupes", timeline.duplicates as f64, 0.0, ""),
     ];
     println!("{}", json!({"measure": "binary", "mb": round(binary, 2)}));
 
@@ -947,7 +1253,7 @@ fn cmd_gate(opts: &Opts) -> Result<ExitCode> {
         checks.len(),
         failed
     );
-    eprintln!("  not measured here: start and memory (W4 spike in PERF.md), timeline (W7), journal (filexd times it), cpu");
+    eprintln!("  not measured here: start and memory (W4 spike in PERF.md), scroll fps (app, W7 in PERF.md), journal (filexd times it), cpu");
 
     println!(
         "{}",

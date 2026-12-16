@@ -15,12 +15,16 @@ pub struct Session {
     pub label: String,
     pub events: i64,
     pub files: i64,
+    /// 1.0 when a real open (foreground watcher) is in the session; 0.5 when
+    /// the length is estimated from writes alone.
+    pub confidence: f64,
 }
 
 struct Row {
     id: i64,
     ts: i64,
     project_id: Option<i64>,
+    real_open: bool,
 }
 
 /// Rebuilds every session from the event log. Safe to run as often as you like.
@@ -33,12 +37,17 @@ pub fn rebuild(conn: &mut Connection, gap: i64) -> Result<usize> {
 
     let rows: Vec<Row> = {
         let mut stmt =
-            conn.prepare("SELECT id, ts, project_id FROM events ORDER BY ts ASC, id ASC")?;
+            conn.prepare(
+                "SELECT id, ts, project_id, kind, source FROM events ORDER BY ts ASC, id ASC",
+            )?;
         let rows = stmt.query_map([], |r| {
+            let kind: String = r.get(3)?;
+            let source: String = r.get(4)?;
             Ok(Row {
                 id: r.get(0)?,
                 ts: r.get(1)?,
                 project_id: r.get(2)?,
+                real_open: kind == "open" && (source == "foreground" || source == "recent"),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -75,10 +84,17 @@ pub fn rebuild(conn: &mut Connection, gap: i64) -> Result<usize> {
             .and_then(|id| names.get(&id).cloned())
             .unwrap_or_else(|| "loose files".to_string());
 
+        // A session with no real open was measured from file writes alone.
+        // Its length is an estimate, so it is marked as one (0.5).
+        let confidence = if group.iter().any(|row| row.real_open) {
+            1.0
+        } else {
+            0.5
+        };
         tx.execute(
             "INSERT INTO sessions(start, end, project_id, label, confidence)
-             VALUES (?1, ?2, ?3, ?4, 1.0)",
-            params![start, end, project_id, label],
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![start, end, project_id, label, confidence],
         )?;
         let session_id = tx.last_insert_rowid();
         for row in &group {
@@ -99,7 +115,8 @@ pub fn recent(conn: &Connection, limit: usize) -> Result<Vec<Session>> {
     let mut stmt = conn.prepare(
         "SELECT s.id, s.start, s.end, s.project_id, s.label,
                 (SELECT COUNT(*) FROM events e WHERE e.session_id = s.id) AS events,
-                (SELECT COUNT(DISTINCT e.file_id) FROM events e WHERE e.session_id = s.id) AS files
+                (SELECT COUNT(DISTINCT e.file_id) FROM events e WHERE e.session_id = s.id) AS files,
+                s.confidence
          FROM sessions s
          ORDER BY s.start DESC
          LIMIT ?1",
@@ -113,6 +130,7 @@ pub fn recent(conn: &Connection, limit: usize) -> Result<Vec<Session>> {
             label: r.get(4)?,
             events: r.get(5)?,
             files: r.get(6)?,
+            confidence: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

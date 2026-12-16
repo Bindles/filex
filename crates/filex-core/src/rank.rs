@@ -100,6 +100,14 @@ pub fn rescore(conn: &Connection, ts: i64) -> Result<usize> {
         written += 1;
     }
 
+    // Keep the copy on the file row in step: search orders through the index
+    // files(missing, score DESC, last_seen DESC, id DESC) and reads f.score.
+    conn.execute(
+        "UPDATE files SET score = COALESCE(
+             (SELECT r.score FROM rank r WHERE r.target_kind = 'file' AND r.target_id = files.id), 0)",
+        [],
+    )?;
+
     for (project_id, last) in &project_last {
         let best: f64 = conn.query_row(
             "SELECT COALESCE(MAX(score), 0) FROM rank

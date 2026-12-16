@@ -1,13 +1,36 @@
 //! Timeline and search: the two ways a person reaches the past.
 
 use anyhow::Result;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection};
+
+/// Markers around the matched words in a snippet.
+pub const SNIPPET_OPEN: &str = "<mark>";
+pub const SNIPPET_CLOSE: &str = "</mark>";
 
 #[derive(Debug, Clone)]
 pub struct Hit {
+    pub id: i64,
     pub path: String,
     pub size: i64,
     pub score: f64,
+    pub project: Option<String>,
+    pub last_seen: i64,
+    pub snippet: String,
+}
+
+/// Where the last page stopped: the keyset cursor on (score, last_seen, id).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchCursor {
+    pub score: f64,
+    pub last_seen: i64,
+    pub id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    pub hits: Vec<Hit>,
+    pub next: Option<SearchCursor>,
 }
 
 /// Turns plain words into a safe FTS5 query: every word, prefix match, any word.
@@ -24,28 +47,287 @@ fn fts_query(text: &str) -> Option<String> {
     }
 }
 
+/// One page of results. Order is Rank, then recency, then id. Page two starts
+/// after the last row of page one; no OFFSET is ever used.
+pub fn search_page(
+    conn: &Connection,
+    text: &str,
+    limit: usize,
+    after: Option<&SearchCursor>,
+) -> Result<SearchPage> {
+    let Some(query) = fts_query(text) else {
+        return Ok(SearchPage {
+            hits: Vec::new(),
+            next: None,
+        });
+    };
+    let limit = limit.max(1) as i64;
+
+    // Drive from the ordered index files_ranked(missing, score DESC,
+    // last_seen DESC, id DESC) and test FTS5 membership per row. The planner
+    // materialises the matches once, then walks the index in order and stops
+    // at 50 hits. The old shape (scan every FTS match, probe files and rank,
+    // sort them) read and sorted tens of thousands of rows per query.
+    let sql = if after.is_some() {
+        "SELECT f.id, f.score, f.last_seen
+         FROM files f INDEXED BY files_ranked
+         WHERE f.missing = 0
+           AND (f.score < ?2
+                OR (f.score = ?2
+                    AND (f.last_seen < ?3 OR (f.last_seen = ?3 AND f.id < ?4))))
+           AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?1)
+         ORDER BY f.score DESC, f.last_seen DESC, f.id DESC
+         LIMIT ?5"
+    } else {
+        "SELECT f.id, f.score, f.last_seen
+         FROM files f INDEXED BY files_ranked
+         WHERE f.missing = 0
+           AND f.id IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?1)
+         ORDER BY f.score DESC, f.last_seen DESC, f.id DESC
+         LIMIT ?2"
+    };
+
+    let mut values: Vec<Value> = vec![Value::Text(query.clone())];
+    if let Some(cursor) = after {
+        values.push(Value::Real(cursor.score));
+        values.push(Value::Integer(cursor.last_seen));
+        values.push(Value::Integer(cursor.id));
+        values.push(Value::Integer(limit));
+    } else {
+        values.push(Value::Integer(limit));
+    }
+
+    // A fresh prepare is faster here than prepare_cached: rusqlite's cached
+    // statement path measured slower on this FTS5 join (qtime probe, 16 Dec).
+    let mut stmt = conn.prepare(sql)?;
+    let order = stmt
+        .query_map(rusqlite::params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut hits = Vec::with_capacity(order.len());
+    {
+        let mut detail = conn.prepare(
+            "SELECT f.path, f.size, p.name FROM files f
+             LEFT JOIN projects p ON p.id = f.project_id WHERE f.id = ?1",
+        )?;
+        for (id, score, last_seen) in order {
+            let row = detail.query_row(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            });
+            let Ok((path, size, project)) = row else {
+                continue;
+            };
+            hits.push(Hit {
+                id,
+                path,
+                size,
+                score,
+                project,
+                last_seen,
+                snippet: String::new(),
+            });
+        }
+    }
+
+    // The snippet is built only for the rows on this page, from the stored
+    // text of those rows. Building it in the ordered query would run it over
+    // every matching row, and an FTS snippet lookup per hit would scan the
+    // whole match list again. One rowid read per hit costs nothing.
+    if !hits.is_empty() {
+        let tokens: Vec<String> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_lowercase())
+            .collect();
+        let mut body = conn.prepare("SELECT body FROM files_fts WHERE rowid = ?1")?;
+        for hit in &mut hits {
+            let text: Option<String> = body
+                .query_row(params![hit.id], |r| r.get::<_, Option<String>>(0))
+                .ok()
+                .flatten();
+            hit.snippet = make_snippet(text.as_deref().unwrap_or(""), &hit.path, &tokens);
+        }
+    }
+
+    let next = if hits.len() as i64 == limit {
+        hits.last().map(|hit| SearchCursor {
+            score: hit.score,
+            last_seen: hit.last_seen,
+            id: hit.id,
+        })
+    } else {
+        None
+    };
+
+    Ok(SearchPage { hits, next })
+}
+
 /// Search inside text and in the path. Order comes from Rank, not from the path.
 pub fn search(conn: &Connection, text: &str, limit: usize) -> Result<Vec<Hit>> {
-    let Some(query) = fts_query(text) else {
-        return Ok(Vec::new());
-    };
-    let mut stmt = conn.prepare(
-        "SELECT f.path, f.size, COALESCE(r.score, 0) AS score
-         FROM files_fts x
-         JOIN files f ON f.id = x.rowid
-         LEFT JOIN rank r ON r.target_kind = 'file' AND r.target_id = f.id
-         WHERE files_fts MATCH ?1 AND f.missing = 0
-         ORDER BY score DESC
-         LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![query, limit as i64], |r| {
-        Ok(Hit {
-            path: r.get(0)?,
-            size: r.get(1)?,
-            score: r.get(2)?,
+    Ok(search_page(conn, text, limit, None)?.hits)
+}
+
+/// One short line around the first matched word, with the match wrapped in the
+/// markers. The body is tried first, then the path. No match gives an empty
+/// snippet.
+fn make_snippet(body: &str, path: &str, tokens: &[String]) -> String {
+    fn around(text: &str, tokens: &[String]) -> Option<String> {
+        if text.is_empty() {
+            return None;
+        }
+        let lower = text.to_lowercase();
+        let mut best: Option<(usize, usize)> = None;
+        for token in tokens {
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(at) = lower.find(token.as_str()) {
+                let end = at + token.len();
+                if best.map(|(b, _)| at < b).unwrap_or(true) {
+                    best = Some((at, end));
+                }
+            }
+        }
+        let (at, end) = best?;
+        // Offsets from the lower copy can differ for a few non-ASCII letters.
+        // Fall back to the exact bytes when they do not line up.
+        let (at, end) = if text.is_char_boundary(at) && text.is_char_boundary(end) {
+            (at, end)
+        } else {
+            return None;
+        };
+        let start = text[..at]
+            .char_indices()
+            .rev()
+            .nth(40)
+            .map(|(ix, _)| ix)
+            .unwrap_or(0);
+        let tail = &text[end..];
+        let stop = tail
+            .char_indices()
+            .nth(60)
+            .map(|(ix, _)| end + ix)
+            .unwrap_or(text.len());
+        let mut out = String::new();
+        if start > 0 {
+            out.push_str("...");
+        }
+        out.push_str(text[start..at].trim_start());
+        out.push_str(SNIPPET_OPEN);
+        out.push_str(&text[at..end]);
+        out.push_str(SNIPPET_CLOSE);
+        out.push_str(text[end..stop].trim_end());
+        if stop < text.len() {
+            out.push_str("...");
+        }
+        Some(out.replace('\n', " ").replace('\r', " "))
+    }
+    around(body, tokens)
+        .or_else(|| around(path, tokens))
+        .unwrap_or_default()
+}
+
+/// One line of the Timeline: an event, with the project and session it sits in.
+#[derive(Debug, Clone)]
+pub struct EventRow {
+    pub id: i64,
+    pub ts: i64,
+    pub kind: String,
+    pub path: Option<String>,
+    pub from_path: Option<String>,
+    pub project_id: Option<i64>,
+    pub project: Option<String>,
+    pub writer: Option<String>,
+    pub session_id: Option<i64>,
+    pub session_label: Option<String>,
+    pub session_start: Option<i64>,
+    pub session_end: Option<i64>,
+}
+
+/// Where the last page of the Timeline stopped: the keyset cursor on (ts, id).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventCursor {
+    pub ts: i64,
+    pub id: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventPage {
+    pub rows: Vec<EventRow>,
+    pub next: Option<EventCursor>,
+}
+
+/// One page of events, newest first. The page starts after the cursor, so no
+/// row is read twice and none is skipped, and no OFFSET is ever used.
+pub fn events_page(
+    conn: &Connection,
+    limit: usize,
+    after: Option<&EventCursor>,
+) -> Result<EventPage> {
+    let limit = limit.max(1) as i64;
+    let columns = "SELECT e.id, e.ts, e.kind, e.path, e.from_path, e.project_id, p.name, e.writer,
+                           e.session_id, s.label, s.start, s.end
+                    FROM events e
+                    LEFT JOIN projects p ON p.id = e.project_id
+                    LEFT JOIN sessions s ON s.id = e.session_id";
+    let map = |r: &rusqlite::Row| {
+        Ok(EventRow {
+            id: r.get(0)?,
+            ts: r.get(1)?,
+            kind: r.get(2)?,
+            path: r.get(3)?,
+            from_path: r.get(4)?,
+            project_id: r.get(5)?,
+            project: r.get(6)?,
+            writer: r.get(7)?,
+            session_id: r.get(8)?,
+            session_label: r.get(9)?,
+            session_start: r.get(10)?,
+            session_end: r.get(11)?,
         })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    };
+
+    let rows = match after {
+        Some(cursor) => {
+            let sql = format!(
+                "{columns}
+                 WHERE e.ts < ?1 OR (e.ts = ?1 AND e.id < ?2)
+                 ORDER BY e.ts DESC, e.id DESC LIMIT ?3"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map(params![cursor.ts, cursor.id, limit], map)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+        None => {
+            let sql = format!(
+                "{columns}
+                 ORDER BY e.ts DESC, e.id DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map(params![limit], map)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+
+    let next = if rows.len() as i64 == limit {
+        rows.last().map(|row| EventCursor {
+            ts: row.ts,
+            id: row.id,
+        })
+    } else {
+        None
+    };
+    Ok(EventPage { rows, next })
 }
 
 /// Files seen in the last `days`, newest first.

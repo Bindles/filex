@@ -136,3 +136,161 @@ pub fn for_path(conn: &Connection, path: &Path) -> Result<Option<i64>> {
     }
     Ok(best.map(|(_, id)| id))
 }
+
+// -------------------------------------------------------------- the Project screen ---
+
+/// One card on the Projects screen.
+#[derive(Debug, Clone)]
+pub struct ProjectCard {
+    pub id: i64,
+    pub name: String,
+    pub root: String,
+    pub marker: Option<String>,
+    pub last_alive: i64,
+    pub files: usize,
+    pub sessions: usize,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectFile {
+    pub id: i64,
+    pub path: String,
+    pub last_seen: i64,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectSession {
+    pub id: i64,
+    pub start: i64,
+    pub end: i64,
+    pub label: String,
+    pub events: i64,
+    /// 1.0 with a real open, 0.5 when estimated from writes alone.
+    pub confidence: f64,
+}
+
+/// Everything the Project screen shows for one project.
+#[derive(Debug, Clone)]
+pub struct ProjectView {
+    pub card: ProjectCard,
+    pub files: Vec<ProjectFile>,
+    pub sessions: Vec<ProjectSession>,
+    pub continue_files: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// Every project, ranked: score, then the latest event, then the name.
+pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.name, p.root, p.marker,
+                COALESCE((SELECT MAX(e.ts) FROM events e WHERE e.project_id = p.id), p.created_at),
+                (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.missing = 0),
+                (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
+                COALESCE((SELECT r.score FROM rank r
+                          WHERE r.target_kind = 'project' AND r.target_id = p.id), 0)
+         FROM projects p",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(ProjectCard {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            root: row.get(2)?,
+            marker: row.get(3)?,
+            last_alive: row.get(4)?,
+            files: row.get::<_, i64>(5)? as usize,
+            sessions: row.get::<_, i64>(6)? as usize,
+            score: row.get(7)?,
+        })
+    })?;
+    let mut cards = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    cards.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.last_alive.cmp(&a.last_alive))
+            .then(a.name.cmp(&b.name))
+    });
+    Ok(cards)
+}
+
+/// One project: its files, sessions, the last 3 files to continue, and its notes.
+pub fn view(conn: &Connection, project_id: i64) -> Result<Option<ProjectView>> {
+    let Some(card) = cards(conn)?.into_iter().find(|card| card.id == project_id) else {
+        return Ok(None);
+    };
+
+    let files: Vec<ProjectFile> = {
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.path, f.last_seen, COALESCE(r.score, 0) AS score
+             FROM files f
+             LEFT JOIN rank r ON r.target_kind = 'file' AND r.target_id = f.id
+             WHERE f.project_id = ?1 AND f.missing = 0
+             ORDER BY score DESC, f.last_seen DESC, f.id DESC
+             LIMIT 50",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok(ProjectFile {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                last_seen: r.get(2)?,
+                score: r.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let sessions: Vec<ProjectSession> = {
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.start, s.end, s.label,
+                    (SELECT COUNT(*) FROM events e WHERE e.session_id = s.id),
+                    s.confidence
+             FROM sessions s
+             WHERE s.project_id = ?1
+             ORDER BY s.start DESC
+             LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok(ProjectSession {
+                id: r.get(0)?,
+                start: r.get(1)?,
+                end: r.get(2)?,
+                label: r.get(3)?,
+                events: r.get(4)?,
+                confidence: r.get(5)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let continue_files: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT e.path FROM events e
+             JOIN files f ON f.path = e.path
+             WHERE f.project_id = ?1 AND f.missing = 0 AND e.path IS NOT NULL
+             GROUP BY e.path
+             ORDER BY MAX(e.ts) DESC, MAX(e.id) DESC
+             LIMIT 3",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let notes: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT text FROM inbox WHERE project_id = ?1
+             ORDER BY ts DESC, id DESC LIMIT 12",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    Ok(Some(ProjectView {
+        card,
+        files,
+        sessions,
+        continue_files,
+        notes,
+    }))
+}

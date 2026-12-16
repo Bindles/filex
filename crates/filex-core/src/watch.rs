@@ -971,6 +971,7 @@ pub enum Gap {
     Wrapped,
     Recreated,
     Backwards,
+    LongAbsence,
 }
 
 impl Gap {
@@ -979,9 +980,14 @@ impl Gap {
             Gap::Wrapped => "the journal wrapped and its oldest records are gone",
             Gap::Recreated => "the journal was recreated and the stored place means nothing",
             Gap::Backwards => "the stored place is past the end of the journal",
+            Gap::LongAbsence => "the app was closed for more than three days; walked every watched folder",
         }
     }
 }
+
+/// A stored cursor older than this is a long absence: walk all watched folders
+/// even when the journal still holds the records.
+pub const LONG_ABSENCE_SECS: i64 = 3 * 86_400;
 
 /// Where a run starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1021,6 +1027,37 @@ pub fn choose(stored: Option<Cursor>, data: &JournalData) -> Start {
     Start::Forward {
         from: stored.next_usn,
     }
+}
+
+/// Decides where catch-up starts, including the long-absence path. A stored
+/// cursor older than `LONG_ABSENCE_SECS` becomes a named walk of every watched
+/// folder, even when the journal is still readable.
+pub fn plan_catch_up(
+    stored: Option<Cursor>,
+    data: &JournalData,
+    checked_at: Option<i64>,
+    now: i64,
+) -> (Start, bool) {
+    let start = choose(stored, data);
+    if let (Some(_), Start::Forward { .. }) = (stored, start) {
+        if let Some(at) = checked_at {
+            if now.saturating_sub(at) >= LONG_ABSENCE_SECS {
+                return (
+                    Start::Rescan {
+                        why: Gap::LongAbsence,
+                        from: data.next_usn,
+                    },
+                    true,
+                );
+            }
+        }
+    }
+    (start, false)
+}
+
+fn checked_at(conn: &Connection, volume: char) -> Option<i64> {
+    let key = format!("journal.{}.checked_at", volume.to_ascii_lowercase());
+    crate::db::get_meta(conn, &key).ok().flatten()?.parse().ok()
 }
 
 /// True when the journal on the root's volume can be read. A network share,
@@ -1159,14 +1196,18 @@ pub fn mark_gap(
     let walked = rescan_dirty(conn, data_dir)?;
     let gone = roots.len().saturating_sub(walked.walked);
 
+    let heading = match why {
+        Gap::LongAbsence => "catch-up: long absence",
+        _ => "journal gap",
+    };
     let text = if roots.is_empty() {
         format!(
-            "journal gap ({}): no watched folders yet, so there is nothing to walk; run `filexd scan <folder>`",
+            "{heading} ({}): no watched folders yet, so there is nothing to walk; run `filexd scan <folder>`",
             why.text()
         )
     } else {
         let mut text = format!(
-            "journal gap ({}): walked {} of {} folders, {} files seen",
+            "{heading} ({}): walked {} of {} folders, {} files seen",
             why.text(),
             walked.walked,
             roots.len(),
@@ -1287,10 +1328,14 @@ pub struct CatchUp {
     pub start: Start,
     pub gap: Option<String>,
     pub applied: Applied,
+    pub long_absence: bool,
 }
 
 /// Reads from the stored place to the end, once. This is the catch-up after
-/// the app was closed, and the first thing a live watch does.
+/// the app was closed, and the first thing a live watch does. Every path
+/// that is not a plain forward read leaves a named ledger line: a journal gap
+/// (wrapped, recreated or backwards) or a long absence walks every root; a
+/// normal stored-USN catch-up leaves a `catchup` line when it applies records.
 pub fn catch_up(
     conn: &mut Connection,
     data_dir: &Path,
@@ -1299,7 +1344,8 @@ pub fn catch_up(
 ) -> Result<CatchUp> {
     let data = reader.refresh()?;
     let stored = usn::load_cursor(conn, volume)?;
-    let start = choose(stored, &data);
+    let now = crate::db::now();
+    let (start, long_absence) = plan_catch_up(stored, &data, checked_at(conn, volume), now);
     let serial = reader.serial();
     let mut gap = None;
 
@@ -1318,18 +1364,36 @@ pub fn catch_up(
                 ..Default::default()
             }
         }
-        Start::Forward { from } => apply_from(
-            conn,
-            reader,
-            volume,
-            serial,
-            from,
-            data.next_usn,
-            |_| {},
-        )?,
+        Start::Forward { from } => {
+            let applied = apply_from(
+                conn,
+                reader,
+                volume,
+                serial,
+                from,
+                data.next_usn,
+                |_| {},
+            )?;
+            if applied.records > 0 || applied.events > 0 {
+                let text = format!(
+                    "catch-up: stored USN, read forward from {from}; {} records, {} events, cursor at {}",
+                    applied.records, applied.events, applied.next_usn
+                );
+                conn.execute(
+                    "INSERT INTO events(ts, kind, source, path) VALUES (?1, 'catchup', 'journal', ?2)",
+                    params![now, &text],
+                )?;
+            }
+            applied
+        }
     };
 
-    Ok(CatchUp { start, gap, applied })
+    Ok(CatchUp {
+        start,
+        gap,
+        applied,
+        long_absence,
+    })
 }
 
 /// Reads and applies every record from `from` to `until`. One batch, one
@@ -1413,6 +1477,42 @@ pub fn claim(dir: &Path) -> Option<std::fs::File> {
         let _ = (&file).write_all(std::process::id().to_string().as_bytes());
     }
     Some(file)
+}
+
+/// True when a watcher holds the claim lock for `dir`. A live watcher, in this
+/// process or another one, holds the lock file open with no sharing, so a
+/// second open fails. When the open succeeds there is no watcher.
+pub fn is_running(dir: &Path) -> bool {
+    let path = dir.join("watch.lock");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).truncate(false).share_mode(0);
+        match options.open(&path) {
+            Ok(_) => false,
+            Err(error) => {
+                // A missing file means no watcher has ever claimed the folder.
+                error.kind() != std::io::ErrorKind::NotFound
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if !path.exists() {
+            return false;
+        }
+        match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => {
+                    let _ = file.unlock();
+                    false
+                }
+                Err(_) => true,
+            },
+            Err(_) => true,
+        }
+    }
 }
 
 /// What a live run saw.

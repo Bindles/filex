@@ -1,0 +1,12 @@
+[package]
+name = "gpui-panes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Resizable side panels for GPUI: clamp, drag, motion, and a width that is remembered"
+
+[dependencies]
+gpui.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

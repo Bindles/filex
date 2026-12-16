@@ -1191,6 +1191,7 @@ dependencies = [
  "chrono",
  "filex-core",
  "gpui",
+ "gpui-panes",
  "gpui_platform",
  "rusqlite",
 ]
@@ -1213,6 +1214,7 @@ dependencies = [
  "filex-core",
  "rusqlite",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1662,6 +1664,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-panes"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "tempfile",
 ]
 
 [[package]]
