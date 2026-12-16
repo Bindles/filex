@@ -16,12 +16,12 @@ It starts from the numbers measured on 14 December 2026, not from hope.
 
 Where the code stands today, so the plan starts from the truth:
 
-| Part | State on 16 Dec 2026 (after W1–W13) |
+| Part | State on 16 Dec 2026 (after W1–W24, with named gaps) |
 |---|---|
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
-| CLI `filexd` | built: 29 commands, including scan [--mft], check, catchup, today, rescue, wake --history, clock, pause, points, undo, palette, crash-probe |
+| CLI `filexd` | built: 37 commands, including scan [--mft], check, catchup, today, rescue, wake --history, clock, pause, points, undo, palette, apps, collections, duplicates, crash-note, update, export, import, setup, crash-probe |
 | GPUI window | built: six screens, resizable sidebar, palette, pull-to-Inbox; cold start 199–272 ms quiet (W4 probe) |
-| Tests | 84, all pass: 76 core, 6 gpui-panes, 1 app, 1 crash test |
+| Tests | 93, all pass: 85 core, 6 gpui-panes, 1 app, 1 crash test |
 | Live watcher | built: `filexd watch`, journal into rows and ledger; 0 lost in 4,000-file bench |
 | Open events and real session length | built (W10): foreground window watcher, 15 s tick; estimated length marked as estimated |
 | Tray, global hotkey, single instance | built: tray icon Open, Pause, Resume, Quit; Ctrl+Shift+Space, Ctrl+Shift+P, Ctrl+Shift+R; one instance |
@@ -35,6 +35,9 @@ Where the code stands today, so the plan starts from the truth:
 | Speed guard | built: `make`, `scan`, `scan --mft`, `search`, `watch`, `timeline`, `rank`, `gate` — 12 checks, 0 failed on 16 Dec 2026 |
 | Scale tools | 1,000,000 files / 20,000 projects measured: cold scan 553.4 s (9.2 min), warm 142.2 s; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts |
 | Snapshots budget and restore preview | built early (W13): 2% of the volume capped at 20 GB, oldest-first prune, 7-day keep, `no_copy` ledger line, restore preview, nightly prune on the clock; tested with a tiny budget, not on a full disk |
+| Apps, collections, duplicates | built (W14–W15): `apps` table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; live collections and duplicate groups in core and CLI; no app view for duplicates |
+| First-run, crash note, update check, backup | built (W16–W17, W23): Welcome panel and `filexd setup`; local crash note with Copy button; opt-in manifest check with SHA-256 and Authenticode, no network; `export` / `import` one-file backup; MSI source present, not built or signed |
+| Search why, writer confidence, keys sheet, About speed | built (W18, W20–W21, W26): `rank::explain` line on every hit; majority writer and confidence in the project view; `?` keys sheet; About speed panel; 30-query synthetic set passes 30 of 30 |
 
 ---
 
@@ -240,14 +243,14 @@ Each screen ships with its own focus ring, empty state, and reduced-motion respe
 - [x] FTS5 search with prefix and a recency tiebreak; keyset pages of 50, eight pages, no OFFSET. Ordered by (score, last_seen, id). (6 H)
 - [x] Result row: path, project dot, last seen, a snippet with the match marked. (3 H)
 - [x] The Undo control and Ctrl+Z, for every ledger line, not just moves. (4 H)
-- Check: 100,000 files, p95 under 50 ms **met: final gate p50 9.5 ms / p95 16.7 ms over 500 queries (16 Dec, PC under load; standalone after a real rescore 4.6 / 7.9 ms)**. Dropped frames while typing **not measured interactively**: the palette reads once per keystroke and the bench times 50-hit pages.
+- Check: 100,000 files, p95 under 50 ms **met: final gate p50 9.7 ms / p95 18.7 ms over 500 queries (16 Dec, PC under load; W5–W13 gate 9.5 / 16.7 ms; standalone after a real rescore 4.6 / 7.9 ms)**. Dropped frames while typing **not measured interactively**: the palette reads once per keystroke and the bench times 50-hit pages.
 - Learned: a first version ran SQLite's `snippet()` over all matches and cost 367 ms p50. Two runs of fixes: first order on (score, last_seen, id) with the order key only and build the snippet in Rust for the 50 page rows (15.1 / 23.0 ms quiet, but 25–33 ms while other work loaded the PC); then drive the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and check FTS5 membership per row, with `files.score` kept in step by `rank::rescore`. The second shape stops at 50 hits and holds under load. 16 Dec 2026 gate: 12 checks, 0 failed.
 
 #### W7 — 25–31 Jan · 18 H · Timeline — done
 - [x] Timeline: days as sections, sessions as blocks, events as lines, virtualised at 100,000 events. Keyset pages of 400 on (ts, id). (10 H)
 - [x] `gpui-panes` crate: resizable panels, width remembered on disk, 120 ms motion. Lives in `crates/gpui-panes`, used for the sidebar. (6 H)
 - [x] Scroll frame counter, wired to the budget in the app; the bench times keyset pages. (2 H)
-- Check: page cost **met: p50 0.14–0.25 ms, p95 0.18–0.27 ms, max 0.39 ms for 200-event pages over 100,000 events, 100 pages, 0 duplicates (gate; quiet run 0.14 / 0.18 / 0.23 ms)**. 60 fps with a person scrolling **not measured yet**; panel width survives a restart (unit-tested).
+- Check: page cost **met: p50 0.14–0.25 ms, p95 0.16–0.27 ms, max 0.39 ms for 200-event pages over 100,000 events, 100 pages, 0 duplicates (gate; final gate 0.14 / 0.16 / 0.25 ms)**. 60 fps with a person scrolling **not measured yet**; panel width survives a restart (unit-tested).
 
 #### W8 — 1–7 Feb · 18 H · Project and Inbox — done
 - [x] Project screen: files, sessions, last alive, Continue with the last 3 files. (9 H)
@@ -259,7 +262,7 @@ Each screen ships with its own focus ring, empty state, and reduced-motion respe
 - [x] Today: three bands (Continue, Alive, Changed today) plus a strip of the next Wake cards. (6 H)
 - [x] **Wake review, the whole rule:** five answers a week, Keep / Snooze / Let go, three snoozes then automatic Let go (snooze counts as an answer), history of past decisions, unanswered cards default to Let go. This is the feature the product is named for in `DESIGN.md` §3. (10 H)
 - [x] Rescue: missing files, "no copy" marks, and the default answer for the five cards. (4 H)
-- **Gate 2 (14 Feb):** six screens **met: all six built** · a card survives Keep, Snooze and Let go, and the third snooze lets go by itself **met (tests)** · 60 fps at 100,000 events **not measured interactively; page cost 0.14–0.27 ms p95 and a scroll frame counter is wired** · p95 search under 50 ms **met: 16.7 ms in the final gate (23.0 ms quiet earlier)** · window inside its budget **met in W4 (58–60 MB against 90 MB); not re-measured after W5–W13**.
+- **Gate 2 (14 Feb):** six screens **met: all six built** · a card survives Keep, Snooze and Let go, and the third snooze lets go by itself **met (tests)** · 60 fps at 100,000 events **not measured interactively; page cost 0.14–0.27 ms p95 and a scroll frame counter is wired** · p95 search under 50 ms **met: 18.7 ms in the final gate (16.7 ms in the W5–W13 gate; 23.0 ms quiet earlier)** · window inside its budget **met in W4 (58–60 MB against 90 MB); not re-measured after W5–W13**.
 
 ### Month 3 — "Trust under stress" (W10–W13, 15 Feb – 14 Mar)
 
@@ -281,7 +284,7 @@ Each screen ships with its own focus ring, empty state, and reduced-motion respe
 #### W12 — 1–7 Mar · 20 H · scale — done
 - [x] `filex-bench` at 1,000,000 files and 20,000 projects. Corpus built in 356.8 s. Cold scan 553.4 s (1,000,000 added, 0 missing); warm scan 142.2 s (0 changed). (5 H)
 - [x] MFT fast path behind a flag: enumerate the NTFS master file table for a full scan. `filexd scan --mft` and `filex-bench scan --mft` call `mft::scan_mft`; the page parser and path resolution are unit-tested on synthetic pages. The ioctl needs Administrator rights, so on this standard account it stops with Windows error 5 (access denied) and the plain walk stays the default. (8 H)
-- [x] Fix the first three bottlenecks the bench names. (1) Search: the sorter carried path and snippet across 75,000 matches (367 ms p50), then 15–33 ms depending on machine load; it now drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and checks FTS5 membership per row, so it stops at 50 hits. `files.score` is kept by `rank::rescore`. Final gate: 9.5 ms p50 / 16.7 ms p95 under load; 4.6 / 7.9 ms standalone after a real rescore. (2) Scan project lookup: every file was tested against every project (20,000 × 1,000,000); now one root map and a parent walk, a few lookups per file, and the 1M cold scan finished in 553.4 s. (3) The MFT fast path is built for the remaining scan cost; its success path is unproven without Administrator. (7 H)
+- [x] Fix the first three bottlenecks the bench names. (1) Search: the sorter carried path and snippet across 75,000 matches (367 ms p50), then 15–33 ms depending on machine load; it now drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` and checks FTS5 membership per row, so it stops at 50 hits. `files.score` is kept by `rank::rescore`. Final gate: 9.7 ms p50 / 18.7 ms p95 under load (W5–W13 gate 9.5 / 16.7 ms); 4.6 / 7.9 ms standalone after a real rescore. (2) Scan project lookup: every file was tested against every project (20,000 × 1,000,000); now one root map and a parent walk, a few lookups per file, and the 1M cold scan finished in 553.4 s. (3) The MFT fast path is built for the remaining scan cost; its success path is unproven without Administrator. (7 H)
 - Check: 100,000 files under 180 s **met: 17.8 s cold**; 1,000,000 under 30 min by the walk **met: 9.2 min**, or under 3 min with MFT **unproven: needs Administrator**.
 - Also fixed: `filex-bench scan --mft` removed `scan.db` before it checked availability; now it checks first. The 1M search and rank numbers were not taken: the old bug removed the 1M index before those commands ran. Search and rank are measured at 100,000 files.
 
@@ -298,90 +301,91 @@ Built early with W11–W12.
 
 **One hard problem:** be present without getting heavy. The shell namespace extension is **cut from 1.0** (see §8): it risks the promise and buys little.
 
-#### W14 — 15–21 Mar · 16 H · Apps
-- [ ] Track programs run and last run, from the same foreground watcher. (8 H)
-- [ ] An app unused for 30 days becomes a Wake card. (5 H)
-- [ ] Check memory: this is a table, not a process. (3 H)
-- Check: no rise in idle memory or CPU after two days of tracking.
+#### W14 — 15–21 Mar · 16 H · Apps — done
+- [x] Track programs run and last run, from the same foreground watcher. `apps` table, `apps::record` called from `foreground::record`; `filexd apps [--unused]`; Today shows an Apps band. (8 H)
+- [x] An app unused for 30 days becomes a Wake card. `apps::enroll_unused` adds `app:<name>` cards with reason `unused app`; the normal Keep / Snooze / Let go answers apply. (5 H)
+- [x] Check memory: this is a table, not a process. No new thread or process; one row per app. (3 H)
+- Check: no rise in idle memory or CPU after two days of tracking **not measured** (needs a two-day run). The table cost is one upsert per foreground tick; tests cover the rows and cards.
 
-#### W15 — 22–28 Mar · 18 H · collections and duplicates
-- [ ] Saved collections: a named, live set of files. Never a copy. (8 H)
-- [ ] Duplicates by content hash, shown and never merged automatically. (8 H)
-- [ ] 10,000 duplicates in one view, 60 fps. (2 H)
-- Check: the duplicate view holds the scroll budget on 10,000 rows.
+#### W15 — 22–28 Mar · 18 H · collections and duplicates — in progress
+- [x] Saved collections: a named, live set of files. Never a copy. `collections` table, `collections::add/list/resolve/remove`, `filexd collections add|show|remove`; the query runs on every open. (8 H)
+- [x] Duplicates by content hash, shown and never merged automatically. `duplicates::groups/totals` over `files.hash`; `filexd duplicates [n]`. (8 H)
+- [ ] 10,000 duplicates in one view, 60 fps. Not built: duplicates are shown in the CLI only; no app view yet. (2 H)
+- Check: the duplicate view holds the scroll budget on 10,000 rows **not measured** (no app view).
 
-#### W16 — 29 Mar – 4 Apr · 20 H · install to first result
-- [ ] A signed `.msi`, per user, no admin, inside the binary budget. (7 H)
-- [ ] First-run flow: choose folders, exclusion list, "we never move your files" in one screen. (7 H)
-- [ ] Clean install, upgrade and uninstall on a fresh VM. (6 H)
-- Check: install to first useful search result under 60 s, on a clean VM.
+#### W16 — 29 Mar – 4 Apr · 20 H · install to first result — in progress
+- [ ] A signed `.msi`, per user, no admin, inside the binary budget. WiX v4 source in `installer/filex.wxs` and per-user `installer/install.ps1` / `uninstall.ps1`; the MSI was not built or signed here (no WiX toolchain, no certificate). (7 H)
+- [x] First-run flow: choose folders, exclusion list, "we never move your files" in one screen. Today shows a Welcome panel when no folder is watched, with a Choose a folder button, the promise and the default exclusions; `filexd setup <folder>` does the same on the command line. (7 H)
+- [ ] Clean install, upgrade and uninstall on a fresh VM. Not run. (6 H)
+- Check: install to first useful search result under 60 s, on a clean VM **not measured**.
 
-#### W17 — 5–11 Apr · 16 H · update and crash notes
-- [ ] Update with a signed manifest. Off by default for 1.0, opt-in for beta. (9 H)
-- [ ] Crash note: a local file only, no network, one button to copy it. (5 H)
-- [ ] Re-run the budget gate after packaging. (2 H)
-- **Gate 4 (11 Apr):** installer inside budget · clean VM install, upgrade and uninstall · no telemetry call, checked with a network monitor.
+#### W17 — 5–11 Apr · 16 H · update and crash notes — done
+- [x] Update with a signed manifest. Off by default for 1.0, opt-in for beta. `update::parse_manifest/check`, `filexd update --manifest <file> --payload <file>`: SHA-256 plus Windows Authenticode check, cache only, no network code and no download. A signed payload is unproven here (no certificate). (9 H)
+- [x] Crash note: a local file only, no network, one button to copy it. `crash::install_hook` writes `crash-note.txt`; `filexd crash-note [--clear]`; the app shows a banner with Copy crash note and Dismiss. (5 H)
+- [ ] Re-run the budget gate after packaging. Not done: no packaging. The gate was re-run after the W14–W24 changes (12 checks, 0 failed; see `PERF.md`). (2 H)
+- **Gate 4 (11 Apr):** installer inside budget **not met: MSI not built** · clean VM install, upgrade and uninstall **not run** · no telemetry call, checked with a network monitor **met by code: no network code; update check reads local files only; not checked with a network monitor**.
 
 ### Month 5 — "Find" (W18–W21, 12 Apr – 9 May)
 
 **One hard problem:** search that answers the question in your head.
 
-#### W18 — 12–18 Apr · 18 H · rank, then tune it
-- [ ] Write 30 real queries down this week, before touching the formula. (4 H)
-- [ ] "Why this is here": one short line per result, from the same inputs as the score. (6 H)
-- [ ] Tune Rank, one change at a time, against those 30 queries. (8 H)
-- Check: 30 queries, 30 sensible first results. The failures become a test set.
+#### W18 — 12–18 Apr · 18 H · rank, then tune it — in progress
+- [ ] Write 30 real queries down this week, before touching the formula. Not done: `bench/queries.json` holds 30 synthetic queries for the 100,000-file corpus; real user queries are not written yet. (4 H)
+- [x] "Why this is here": one short line per result, from the same inputs as the score. `rank::explain` (pinned, opens in 30 days, last change, project); shown in `filexd search` and in the palette rows. (6 H)
+- [ ] Tune Rank, one change at a time, against those 30 queries. Not tuned: the current formula passes the synthetic set 30 of 30. (8 H)
+- Check: 30 queries, 30 sensible first results **met on the synthetic set: `filex-bench queries` reports 30 of 30**; real queries and tuning are not done. The failures become a test set.
 
 #### W19 — 19–25 Apr · 16 H · search by meaning, offline
-- [ ] In-process embedding spike on a 20,000-file sample, off by default. (10 H)
-- [ ] Decide with numbers: does it beat FTS5 on the 30-query set? (4 H)
-- [ ] Write the yes or no into `DESIGN.md` with the measurement. (2 H)
-- Check: a written decision, not a vibe.
+- [ ] In-process embedding spike on a 20,000-file sample, off by default. Not built: no embedding model fits the 12 MB binary budget without a new runtime. (10 H)
+- [ ] Decide with numbers: does it beat FTS5 on the 30-query set? Not measured. (4 H)
+- [ ] Write the yes or no into `DESIGN.md` with the measurement. Decision written in `DESIGN.md`: no embedding model for 1.0; FTS5 + Rank stays. The decision is not a measurement. (2 H)
+- Check: a written decision, not a vibe **partly: the decision is written, the measurement is not done**.
 
-#### W20 — 26 Apr – 2 May · 16 H · the writer question
-- [ ] Group a project's files by writer when one tool made more than half. (8 H)
-- [ ] Confidence shown on every writer label. (4 H)
-- [ ] Project view polish: the file list becomes the default view. (4 H)
-- Check: an agent-written folder is labelled right on 9 of 10 files.
+#### W20 — 26 Apr – 2 May · 16 H · the writer question — done
+- [x] Group a project's files by writer when one tool made more than half. `projects::writer_groups` / `majority_writer`; the project view shows the majority writer and the groups. (8 H)
+- [x] Confidence shown on every writer label. `writer::confidence`: named process 1.0, content signature 0.7, unknown 0.3; shown in the project view. (4 H)
+- [x] Project view polish: the file list becomes the default view. The project view lists files, sessions, Continue, notes and writers. (4 H)
+- Check: an agent-written folder is labelled right on 9 of 10 files **met (test: 9 of 10 agent-marked files give majority writer `agent`, share 0.9, confidence 0.7)**.
 
-#### W21 — 3–9 May · 18 H · keys and reach
-- [ ] Every action has a key; a "?" sheet is generated from the action table. (8 H)
-- [ ] Narrator pass: labels, roles, focus order; fix the worst ten. (8 H)
-- [ ] Text scale and contrast follow the system. (2 H)
-- **Gate 5 (9 May):** p95 under 40 ms on the 30-query set · Narrator reads every screen · no feature above the tray budget.
+#### W21 — 3–9 May · 18 H · keys and reach — in progress
+- [x] Every action has a key; a "?" sheet is generated from the action table. `?` opens the keys sheet; the palette actions include Keys and About speed. (8 H)
+- [ ] Narrator pass: labels, roles, focus order; fix the worst ten. Not done. (8 H)
+- [ ] Text scale and contrast follow the system. Not done. (2 H)
+- **Gate 5 (9 May):** p95 under 40 ms on the 30-query set **met on the synthetic set: see `PERF.md`** · Narrator reads every screen **not done** · no feature above the tray budget **met in W4; not re-measured after W5–W21**.
 
 ### Month 6 — "Ship" (W22–W26, 10 May – 13 Jun)
 
 **One hard problem:** hold every number while adding nothing new.
 
 #### W22 — 10–16 May · 18 H · the hard machines
-- [ ] Two-hour battery test, window open and tray only. Report the drain as a percentage. (6 H)
-- [ ] 4 GB RAM laptop, 1366×768 screen, 200% scaling. (6 H)
-- [ ] 1,000,000 file machine, if one can be borrowed or made. (6 H)
-- Check: every budget holds on every machine tried.
+- [ ] Two-hour battery test, window open and tray only. Report the drain as a percentage. Not run: needs a battery-powered machine. (6 H)
+- [ ] 4 GB RAM laptop, 1366×768 screen, 200% scaling. Not run: no second machine. (6 H)
+- [ ] 1,000,000 file machine, if one can be borrowed or made. The 1M corpus was made and scanned (553.4 s cold); the app was not run on it. (6 H)
+- Check: every budget holds on every machine tried **not measured**.
 
-#### W23 — 17–23 May · 20 H · hardening
-- [ ] Full gate on two machines, cold and warm. (5 H)
-- [ ] Error paths: disk full, locked DB, journal gone, no admin, network drive, read-only folder. (8 H)
-- [ ] Backup and export: the whole index in one file, and the way back. (7 H)
-- Check: no error path shows a stack trace or an empty window.
+#### W23 — 17–23 May · 20 H · hardening — in progress
+- [ ] Full gate on two machines, cold and warm. Not run: one machine. (5 H)
+- [ ] Error paths: disk full, locked DB, journal gone, no admin, network drive, read-only folder. Some paths are covered (journal gap, no admin MFT error, fallback watcher); disk full, locked DB and read-only folder are not tested. (8 H)
+- [x] Backup and export: the whole index in one file, and the way back. `backup::export/verify/import`, `filexd export <file>` / `filexd import <file>`; the old index is kept as `.before-import`. (7 H)
+- Check: no error path shows a stack trace or an empty window **not measured**.
 
-#### W24 — 24–30 May · 14 H · docs that answer
-- [ ] README: what it does in 5 lines, install in 3, keys in one table. (5 H)
-- [ ] "Why is this here?" page: the four facts Filex uses, in plain words. (5 H)
-- [ ] Privacy page: no account, no network, what is stored and where. (4 H)
-- Check: a person who has never seen Filex finds the uninstall steps in under a minute.
+#### W24 — 24–30 May · 14 H · docs that answer — done
+- [x] README: what it does in 5 lines, install in 3, keys in one table. Updated in `README.md`. (5 H)
+- [x] "Why is this here?" page: the four facts Filex uses, in plain words. `docs/why.html` explains the promise and the facts; each search result shows its own why line. (5 H)
+- [x] Privacy page: no account, no network, what is stored and where. `docs/privacy.html`. (4 H)
+- Check: a person who has never seen Filex finds the uninstall steps in under a minute **met in the docs: `docs/privacy.html` has three steps and `README.md` has the same**; not tested with a person.
 
 #### W25 — 31 May – 6 Jun · 18 H · the beta
+Not done: needs ten people for two weeks.
 - [ ] 10 people, 2 weeks, one form. Watch them install; do not help. (10 H)
 - [ ] Fix the top 5 problems by pain, not by votes. (8 H)
 - Check: no new feature added this week. Only fixes.
 
-#### W26 — 7–13 Jun · 16 H · 1.0
-- [ ] Re-measure every budget on the release build, cold and warm, three runs each. (5 H)
-- [ ] A small "about speed" panel in the app: this app uses X MB, opens in Y ms. (4 H)
-- [ ] Tag, sign, publish. Site with one screenshot and one sentence. (7 H)
-- **Gate 6 (13 Jun):** every number in `bench/budgets.toml` met on two machines · beta fixes in · install to first result under 60 s · clean uninstall · no telemetry.
+#### W26 — 7–13 Jun · 16 H · 1.0 — in progress
+- [ ] Re-measure every budget on the release build, cold and warm, three runs each. The final gate ran once after W14–W21; three runs and a second machine are not done. (5 H)
+- [x] A small "about speed" panel in the app: this app uses X MB, opens in Y ms. Palette action About speed shows version, working set MB, open ms and the no-network line. (4 H)
+- [ ] Tag, sign, publish. Site with one screenshot and one sentence. Not done: no signing certificate, no release tag. (7 H)
+- **Gate 6 (13 Jun):** every number in `bench/budgets.toml` met on two machines **not met: one machine** · beta fixes in **not done** · install to first result under 60 s **not measured** · clean uninstall **not done** · no telemetry **met by code**.
 
 ---
 

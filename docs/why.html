@@ -15,6 +15,7 @@
     <nav aria-label="Site">
       <a href="how.html">How</a>
       <a href="why.html">Why</a>
+      <a href="privacy.html">Privacy</a>
       <a href="blog/index.html">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
@@ -40,7 +41,7 @@
     <p>Every number has a budget in one file. A change that makes a number worse by more than 10% fails the gate. A budget can change only with a written reason.</p>
 
     <h2>Native, not a page</h2>
-    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 10.06 MB on disk, 58 to 60 MB open, 199 to 272 ms cold start on a quiet PC.</p>
+    <p>A browser engine costs about 170 MB hidden, or 200 to 400 ms to rebuild on every hotkey press. Filex draws its own window on the GPU: 10.13 MB on disk, 58 to 60 MB open, 199 to 272 ms cold start on a quiet PC.</p>
     <p>There is no second process and no second engine. Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget. Warm reopen from the tray is the one miss: 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device (94 to 102 ms alone).</p>
 
     <h2>How it compares</h2>
@@ -58,6 +59,16 @@
       </tbody>
     </table>
     <p class="note">The idle cost is a budget, not a claim. It is measured by the speed guard before it counts.</p>
+
+    <h2>Why is this here?</h2>
+    <p>Every search result shows one short line that says why it is near the top. It uses the same four facts as the score, in plain words:</p>
+    <ul>
+      <li><strong>Pinned:</strong> you marked it to stay.</li>
+      <li><strong>Opened in the last 30 days:</strong> how many times you opened it.</li>
+      <li><strong>Last change:</strong> when a tool wrote to it.</li>
+      <li><strong>Project:</strong> the project folder it belongs to.</li>
+    </ul>
+    <p>No hidden model and no guess. If the line does not explain the order, the order is wrong.</p>
 
     <h2>What Filex will not build</h2>
     <ul>

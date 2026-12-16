@@ -1,10 +1,12 @@
 # Filex — the system that makes losing work impossible
 
-> State, 16 December 2026: the v0.1 core is built through W12. The engine, the
-> six screens, the shell and the speed guard are in the code. What is built,
-> what is measured and what is still a miss lives in `ROADMAP.md` and
-> `PERF.md`. This file is the design. Where this file and the code disagree,
-> `ROADMAP.md` and `bench/budgets.toml` win.
+> State, 16 December 2026: the product is built through W24, with named gaps.
+> The engine, the six screens, the shell, the speed guard, apps, collections,
+> duplicates, crash note, update check, backup, first-run, keys sheet and the
+> About speed panel are in the code. What is built, what is measured and what
+> is still a miss lives in `ROADMAP.md` and `PERF.md`. This file is the design.
+> Where this file and the code disagree, `ROADMAP.md` and
+> `bench/budgets.toml` win.
 
 Name: **Filex**.
 
@@ -91,7 +93,7 @@ never inside a frame.
 - **Alive** — projects opened in the last three days.
 - **Changed today** — the files changed in the last day.
 - **Wake** — the next five cards from the Wake queue (§8). Three buttons on each: *Keep*, *Snooze*, *Let go*.
-- **Apps** — the small apps you built and can still run. Not built yet (W14).
+- **Apps** — the programs the foreground watcher saw, most recent first, with last run and run count (built, W14). An app unused for 30 days becomes a Wake card.
 
 ### Timeline (built, W7)
 Vertical time. Scroll down to go back. Blocks are **sessions**: bursts of work with less than 20 minutes between events, marked *estimated* when they come from writes alone (W10). A block shows what changed, which project, how long, and which tool wrote the files. One button on each block: **Resume**.
@@ -103,7 +105,7 @@ The card shows the root, the last alive time, the file and session counts, and t
 
 ### Search (built, W6)
 One bar, opened with **Ctrl+K**. Type a name, a word from inside a file, or a plain question. Results are grouped: files, projects, notes, actions. Files are ordered by Rank, then recency; each row shows the project dot, path, last seen and a snippet with the match marked. Pages are keyset pages of 50 (eight pages) with no OFFSET.
-FTS5 finds the best text matches first, then Rank orders that candidate set. Filters as chips (*this project*, *last month*, *written by an agent*, *type: note*) are not built yet.
+FTS5 finds the best text matches first, then Rank orders that candidate set. Each result carries a short "why this is here" line from the same inputs as the score (built, W18). Filters as chips (*this project*, *last month*, *written by an agent*, *type: note*) are not built yet.
 
 ### Rescue (built, W9)
 The Wake queue in full, plus every past decision, missing files and *no copy* marks. This is where the rules live. Today only shows the next five cards; this screen owns the queue. Five answers a week; a third snooze lets go by itself; an unanswered card defaults to Let go.
@@ -220,11 +222,16 @@ snapshots(id, file_id, path, ts, blob_hash, reason)       -- blob_hash NULL = no
 wake(id, path, due_at, state, snoozes, decided_at, reason)
 rank(target_kind, target_id, score, updated_at)
 inbox(id, ts, text, project_id, note_path)
+apps(name PRIMARY KEY, first_run, last_run, runs, title)  -- W14: a table, not a process
+collections(id, name UNIQUE, query, project_id, created_at) -- W15: live search, never a copy
 meta(key, value)                       -- last usn, journal id, budget, exclusions, clock stamps
 files_fts USING fts5(path, body, tokenize='unicode61')
 ```
 
-`apps` (run tracking) is not built; it comes with W14. Search and timeline order by keyset:
+Duplicates come from `files.hash` (SHA-256 stored by the scan): groups of two or
+more live files with the same hash. Shown, never merged. Backup writes the whole
+index to one file with `VACUUM INTO`; import checks integrity and keeps the old
+index as `.before-import`. Search and timeline order by keyset:
 search on `(score, last_seen, id)`, timeline on `(ts, id)`. Pages never use `OFFSET`.
 Search drives the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)`
 and checks FTS5 membership per row, so it walks rows in final order and stops at 50 hits.
@@ -236,7 +243,7 @@ Prune removes the oldest copies first and never a copy from the last 7 days. The
 ledger line stays, so the system still says what happened. The 90-day retention
 from the early design is not built; 7 days is the kept window today.
 
-Builder of each file: the `events.writer` column keeps the tool per change, so the timeline can group a block by tool. A file does not keep one writer; each change does. Content-signature fallback and per-writer confidence arrive in W20.
+Builder of each file: the `events.writer` column keeps the tool per change, so the timeline can group a block by tool. A file does not keep one writer; each change does. Content-signature fallback is built, and each writer label has a confidence: named process 1.0, content signature 0.7, unknown 0.3 (W20). A project whose files were mostly written by one tool shows that majority writer.
 
 ---
 
@@ -262,7 +269,9 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 - **Ctrl+Z** — undo the last ledger line (and an always-visible Undo control, built W6)
 - **1–6** — Today, Timeline, Projects, Search, Rescue, Inbox (built W7–W9)
 - **F8** — more search results / older timeline events; **Esc** closes an overlay
+- **?** — the keys sheet (built, W21)
 - **Up / Down / Enter** — move and choose in the palette and lists
+- **Ctrl+K → About speed** — version, working set MB, open ms, no-network line (built, W26)
 
 ---
 
@@ -285,14 +294,18 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 14. [x] Scale tools: 1,000,000 files / 20,000 projects corpus measured (cold scan 553.4 s, warm 142.2 s, 0 missing; the scan's quadratic project lookup fixed to a root map and parent walk); MFT fast path behind `scan --mft` (needs Administrator; access denied on the standard account of this PC); crash test of 10 forced kills with 10 clean restarts.
 
 **v0.2 — the reach (W13–W17 in the roadmap)**
-- Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
-- Shell namespace extension is cut from 1.0 (see roadmap §8).
-- Saved collections and duplicate awareness (W15).
-- Apps: run and last-run tracking (W14).
-- Installer, first-run flow, signed update, crash notes (W16–W17).
+- [x] Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
+- [x] Shell namespace extension is cut from 1.0 (see roadmap §8).
+- [x] Saved collections and duplicate awareness (W15): live collections and duplicate groups in core and CLI; no app view for duplicates yet.
+- [x] Apps: run and last-run tracking (W14), unused apps become Wake cards, Today Apps band.
+- [x] First-run flow, crash note, update manifest check (W16–W17); [ ] signed MSI and clean-VM install/upgrade/uninstall not done.
 
 **v0.3 — the intelligence (W18–W21 in the roadmap)**
-- "Why this is here", offline embedding trial, writer confidence, keys and Narrator (W18–W21).
+- [x] "Why this is here" line on every hit (W18).
+- [x] Writer confidence and majority writer in the project view (W20).
+- [x] Keys sheet on `?` (W21); [ ] Narrator pass and system text scale/contrast not done.
+- [ ] Offline embedding trial (W19): decision for 1.0 is **no embedding model**. No model fits the 12 MB binary budget without a new runtime, so FTS5 + Rank stays. This is a decision, not a measurement; the spike was not run.
+- [x] Backup and export: whole index in one file and the way back (W23).
 
 **Never**
 - Move, rename or reorganise a file on its own. Filex reads by default. Every write needs a click.
@@ -436,7 +449,7 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.06 MB after W5–W13 |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.13 MB after W5–W24 |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -457,13 +470,18 @@ budget. The open law is the one number that does not hold yet: warm reopen is
 
 If §13 and `ROADMAP.md` disagree about order, the roadmap wins. §13 is the shape of the product; the roadmap is the promise of a date. One exception is named in the roadmap §8: the shell namespace extension is cut from 1.0.
 
-**Completion state, 16 December 2026.** W1–W13 are built: the engine, the
-watcher paths, the shell, all six screens, the speed guard, the scale tools and
-the snapshot budget with restore preview. What remains for 1.0 is W14–W26 in
-the roadmap: install and update, search tuning against real queries,
-accessibility, battery and hardware tests, the beta and the release. One law is
-still a miss and three checks are not yet proven on a real desktop: warm reopen
-from the tray (118–155 ms against 100 ms), scroll frames with a person
-scrolling, and the MFT fast path, which needs Administrator rights. A real
-full-disk snapshot run is also not done. The truth for every week is in
-`ROADMAP.md` and `PERF.md`.
+**Completion state, 16 December 2026.** W1–W24 are built or partly built, with named gaps:
+the engine, the watcher paths, the shell, all six screens, the speed guard, the
+scale tools, the snapshot budget with restore preview, apps, live collections,
+duplicates, first-run, crash note, update manifest check, backup and export,
+"why this is here", writer confidence, the keys sheet, the About speed panel,
+the privacy page and the installer sources. What remains for 1.0: build and
+sign the MSI and test install, upgrade and uninstall on a clean VM; write 30
+real user queries and tune Rank against them; the embedding spike (decision for
+1.0 is no); Narrator and system text scale/contrast; battery, 4 GB laptop and
+two-machine gate runs; the ten-person beta; three-run release measurements and
+the signed release. One law is still a miss and several checks are not proven
+on a real desktop: warm reopen from the tray (118–155 ms against 100 ms),
+scroll frames with a person scrolling, the MFT fast path (needs Administrator),
+a real full-disk snapshot run, and the 10,000-row duplicate view (no app view).
+The truth for every week is in `ROADMAP.md` and `PERF.md`.

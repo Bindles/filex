@@ -24,19 +24,19 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | W11 | 2026-12-16 | — | — | — | — | — | — | four catch-up paths and long absence, nightly disk-versus-index report, crash test: 10 kills, 10 clean restarts, 0 corrupt reads, 2.8 s |
 | W12 | 2026-12-16 | — (not re-measured) | — (not re-measured) | — (not re-measured) | 9.5 ms p50 / 16.7 ms p95 | 57.4 s cold (100,000 files, gate under load); 553.4 s cold / 142.2 s warm (1,000,000 files) | 10.06 MB | gate 12 of 12; MFT fast path built but needs Administrator (error 5 here); search and scan fixes; see W5–W12 detail |
 | W13 | 2026-12-16 | — | — | — | — | — | — | built early with W11–W12: 2% snapshot budget (20 GB cap), oldest-first prune with 7-day keep, `no_copy` line, restore preview, nightly prune on the clock; tests pass; no real full-disk run |
-| W14 | — | — | — | — | — | — | — | |
-| W15 | — | — | — | — | — | — | — | |
-| W16 | — | — | — | — | — | — | — | gate 4 |
-| W17 | — | — | — | — | — | — | — | |
-| W18 | — | — | — | — | — | — | — | |
-| W19 | — | — | — | — | — | — | — | |
-| W20 | — | — | — | — | — | — | — | gate 5 |
-| W21 | — | — | — | — | — | — | — | |
-| W22 | — | — | — | — | — | — | — | |
-| W23 | — | — | — | — | — | — | — | |
-| W24 | — | — | — | — | — | — | — | |
-| W25 | — | — | — | — | — | — | — | |
-| W26 | — | — | — | — | — | — | — | gate 6, 1.0 |
+| W14 | 2026-12-16 | — | — | — | — | — | — | apps table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; two-day idle memory/CPU check not measured |
+| W15 | 2026-12-16 | — | — | — | — | — | — | live collections and duplicate groups in core and CLI; no app view for duplicates; 10,000-row scroll check not measured |
+| W16 | 2026-12-16 | — | — | — | — | — | — | first-run Welcome panel and `filexd setup`; WiX source and per-user scripts in `installer/`; MSI not built or signed, clean VM not run |
+| W17 | 2026-12-16 | — | — | — | — | — | — | crash note (local file, Copy button, CLI); opt-in update manifest check with SHA-256 and Authenticode, no network; gate 4: installer and VM not met, no telemetry by code |
+| W18 | 2026-12-16 | — | — | — | — | — | — | "why this is here" line on every hit; 30-query synthetic set passes 30 of 30 (`filex-bench queries`); real queries and Rank tuning not done |
+| W19 | — | — | — | — | — | — | — | decision for 1.0: no embedding model (no model fits the 12 MB binary without a new runtime); spike not run, not a measurement |
+| W20 | 2026-12-16 | — | — | — | — | — | — | writer confidence (process 1.0, signature 0.7, unknown 0.3), majority writer in project view; 9 of 10 agent files labelled right (test) |
+| W21 | 2026-12-16 | — | — | — | — | — | — | keys sheet on `?`, Keys and About speed palette actions; Narrator and system text scale/contrast not done |
+| W22 | — | — | — | — | — | — | — | not done: battery, 4 GB laptop and two-machine tests need other hardware |
+| W23 | 2026-12-16 | — | — | — | — | — | — | export/import one-file backup with integrity check; full gate on two machines and disk-full/locked-DB/read-only error paths not done |
+| W24 | 2026-12-16 | — | — | — | — | — | — | README install in 3 lines, keys table, uninstall steps; privacy page; "why is this here" section; not tested with a person |
+| W25 | — | — | — | — | — | — | — | not done: ten-person beta |
+| W26 | 2026-12-16 | — | — | — | — | — | — | About speed panel built; three-run release measurements, two-machine gate, signing and publish not done |
 
 ## W0 detail — 14 December 2026
 
@@ -204,6 +204,32 @@ Five facts from this block:
 4. **The MFT fast path is built, not proven here.** The parser, path resolution and `scan --mft` path are unit-tested on synthetic pages. The ioctl opens the volume only with read access, so on this standard account it fails cleanly with error 5 and the plain walk stays the default. `filex-bench scan --mft` also removed `scan.db` before it checked availability; fixed to check first. That old bug removed the 1M index before the 1M search and rank runs, so those two numbers are not measured at 1M.
 5. **The crash test is short and real.** A hidden `filexd crash-probe` loops a real scan, a real transaction write, or a real checkpoint, and the test kills it ten times after `ready`, then opens the database and reads every table. No corrupt read in ten runs.
 
+## W14–W24 detail — 16 December 2026
+
+Machine: this PC, Windows 11 26H2, release build. The 100,000-file corpus in
+300 projects. One gate run after the W14–W24 changes.
+
+| Measure | Value | How |
+|---|---|---|
+| Tests | 93 pass (85 core, 6 gpui-panes, 1 app, 1 crash test) | `cargo test --workspace` |
+| Gate | 12 checks, 0 failed, exit 0 | `filex-bench gate` |
+| Cold scan, 100,000 files | 45.7 s (PC under load); 59.5 s in the gate before the audit fixes | gate |
+| Warm scan, no change | 11.9 s | gate |
+| Search, 500 queries | p50 9.7 ms, p95 18.7 ms, p99 22.0 ms, max 39.9 ms, 50 hits each (gate before audit fixes: 10.2 / 19.4 ms) | gate |
+| Watch, 4,000 file copy | 4,500 events, 0 lost, 0 deletes lost, 2.3 ms to ledger | gate |
+| Timeline, 100,000 events | p50 0.14 ms, p95 0.16 ms, max 0.25 ms, 0 duplicates | gate |
+| `Filex.exe` on disk | 10.13 MB (budget 12 MB) | gate |
+| 30-query set | 30 of 30 sensible first results, p95 5.11 ms | `filex-bench queries` |
+| CLI smoke | setup, scan, search with why line, collections add/show, duplicates (1 group, 2 files), crash-note, export/import, today apps band, update manifest check (hash matches, no trusted signature), apps | temp folder, release `filexd.exe` |
+
+Facts from this block:
+
+1. **Search still holds after the why line.** Adding "why this is here" first cost three queries per hit (search p50 21.4 ms in a loaded gate). `rank::explain_many` now reads all 50 hits in one query; the next gate measured 10.2 ms p50 / 19.4 ms p95, and the final gate after the audit fixes measured 9.7 / 18.7 ms. Machine load also changed across runs (scan cold 167 s → 59.5 s → 45.7 s), so the drop is the fix plus a quieter PC.
+2. **The 30-query set is synthetic.** `bench/queries.json` holds 30 single-word queries over the bench corpus; all 30 return a first hit that shows the expected word. Real user queries and Rank tuning are not done, so this is not Gate 5's real-query proof.
+3. **No new process or crate.** Apps, collections, duplicates, crash note, update check and backup are tables, queries and local files. The binary grew from 10.06 to 10.13 MB (budget 12 MB).
+4. **Update check never touches the network.** `WinVerifyTrust` runs with cache-only retrieval and no revocation check; the manifest check reads two local files. A signed payload is unproven here (no certificate).
+5. **What is not measured:** MSI build/sign and clean-VM install, two-day app memory/CPU, 10,000-row duplicate view, real 30-query tuning, embedding spike, Narrator/text scale, battery / 4 GB laptop / two-machine gate, ten-person beta, full-disk snapshot run.
+
 ## Budget changes
 
 Every change to a budget needs an entry here, with a reason.
@@ -215,5 +241,6 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-15: new budget `[watch] burst_files = 4000`. Reason: the gate now checks lost events on a copy, and the copy needs a size in the one place numbers live. 4,000 is the number ROADMAP §2.2 and DESIGN name. The bench deletes one in eight after the copy and checks those rows too. Measured: 0 lost, 0.9 ms to the ledger.
 - 2026-12-15: no number changed. The journal floor of 1M records/s held at 8.3M on a busy disk, over a full 297,649 record read.
 - 2026-12-15: `[search] p50_ms` 15 → 20. Reason: the same 100,000 file search, with no search change since W1, measured p50 8.8 ms on a quiet disk and 12.6 to 15.1 ms on a busy one. The gate failed once at 15.08 ms and passed at 14.9 ms. The old number guarded a quiet-run measurement, not the machine a user has. p95 stays at 50 ms.
+- 2026-12-16: no number changed in W14–W24. Final gate after the audit fixes: 12 checks, 0 failed (search p50 9.7 ms / p95 18.7 ms; timeline p95 0.16 ms; binary 10.13 MB; scan cold 45.7 s under load). The 30-query synthetic set: 30 of 30, p95 5.11 ms. No budget number changed.
 - 2026-12-16: no number changed in W5–W13. Search p50 stayed at 20 ms and p95 at 50 ms after the index-driven query fix (9.5 / 16.7 ms in the final gate under load; 4.6 / 7.9 ms standalone with ranked scores); timeline page stayed at 8 ms (0.14 to 0.27 ms p95 across runs); binary stayed at 12 MB (10.06 MB); scan stayed at 180 s (17.8 s cold quiet; 57.4 s with the PC busy; 553.4 s for 1,000,000 files). `[timeline] scroll_fps` remains 60 and unmeasured interactively.
 - 2026-12-15: `[memory] tray_mb` 35 → 40. Reason: the W4 spike released the GPU session on window close and measured 36.3 to 37.5 MB working set 5 s after close, settling to 35.1 MB working set / 14.1 MB private at about 11 s (against 56.5 MB when the session stays alive). The old 35 MB left no room for the settle tail or machine noise. 40 MB keeps the tray far below the 58 to 60 MB open window. The warm-open budgets stay at 100 / 40 ms and are missed: 118 to 138 ms quiet because reattaching rebuilds the D3D11 device.

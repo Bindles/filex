@@ -15,6 +15,7 @@
     <nav aria-label="Site">
       <a href="how.html">How</a>
       <a href="why.html">Why</a>
+      <a href="privacy.html">Privacy</a>
       <a href="blog/index.html">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
@@ -61,8 +62,11 @@
       <li>The index is read before the window opens. A frame does no disk work.</li>
       <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
       <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget.</li>
-      <li>The timeline pages with keyset cursors: 0.14 to 0.27 ms p95 for a 200-event page over 100,000 events.</li>
-      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 9.5 ms, p95 16.7 ms in the gate; 4.6 / 7.9 ms standalone with ranked scores, on 100,000 files.</li>
+      <li>The timeline pages with keyset cursors: 0.14 to 0.16 ms p95 in the final gate for a 200-event page over 100,000 events.</li>
+      <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
+      <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
+      <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 9.7 ms, p95 18.7 ms in the final gate; 4.6 / 7.9 ms standalone with ranked scores, on 100,000 files.</li>
     </ul>
     <p class="note">One law is still a miss: warm reopen from the tray takes 118 to 155 ms against the 100 ms target, because GPUI rebuilds the D3D11 device.</p>
 

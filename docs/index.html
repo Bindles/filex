@@ -15,6 +15,7 @@
     <nav aria-label="Site">
       <a href="how.html">How</a>
       <a href="why.html">Why</a>
+      <a href="privacy.html">Privacy</a>
       <a href="blog/index.html">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
@@ -34,7 +35,7 @@
     <div class="numbers" role="list" aria-label="Measured on one Windows 11 PC">
       <div role="listitem"><b>17.8 s</b><span>100,000 files, scanned on a quiet disk</span></div>
       <div role="listitem"><b>0.6 to 2 ms</b><span>change on disk to ledger line</span></div>
-      <div role="listitem"><b>10.06 MB</b><span>app on disk</span></div>
+      <div role="listitem"><b>10.13 MB</b><span>app on disk</span></div>
       <div role="listitem"><b>0</b><span>accounts, servers, calls</span></div>
     </div>
 
@@ -73,14 +74,19 @@
           <li>A rescan queue: a gap or fallback overflow queues folders; <code>filexd rescan</code> walks only them</li>
           <li>Rank, sessions, ledger and the Wake queue</li>
           <li>Six screens: Today, Timeline, Projects, Search, Rescue, Inbox</li>
-          <li>Ctrl+K search and palette: grouped results, marked snippets, keyset pages of 50; p50 9.5 ms, p95 16.7 ms in the gate on 100,000 files (4.6 / 7.9 ms standalone with ranked scores)</li>
+          <li>Ctrl+K search and palette: grouped results, marked snippets, keyset pages of 50; p50 9.7 ms, p95 18.7 ms in the final gate on 100,000 files (4.6 / 7.9 ms standalone with ranked scores)</li>
           <li>Pause and Resume: tray icon, Ctrl+Shift+P / Ctrl+Shift+R, a resume point with project, files and a note</li>
           <li>Undo for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear <code>no copy</code> mark</li>
           <li>Inbox: Ctrl+Shift+Space writes one line to a monthly note and the index at once</li>
-          <li>Timeline: virtualised days, sessions and events; keyset pages of 400; page cost 0.14 to 0.27 ms p95</li>
-          <li>Foreground window watcher: opens, session length (estimated marked), writer attribution</li>
+          <li>Timeline: virtualised days, sessions and events; keyset pages of 400; page cost 0.14 to 0.16 ms p95 in the final gate</li>
+          <li>Foreground window watcher: opens, session length (estimated marked), writer attribution with confidence</li>
+          <li>Apps: programs seen, last run and run count; an app unused for 30 days becomes a Wake card</li>
+          <li>Live collections (never a copy) and duplicate groups by content hash (never merged)</li>
+          <li>"Why this is here" line on every search result; project view shows the majority writer</li>
+          <li>First-run Welcome panel, local crash note with a Copy button, opt-in update check with SHA-256 and Authenticode (no network), one-file export and import</li>
+          <li>Keys sheet on <code>?</code> and an About speed panel</li>
           <li>Catch-up with four named paths and a nightly disk-versus-index report that fixes nothing</li>
-          <li>The command line, 29 commands</li>
+          <li>The command line, 37 commands</li>
           <li>The speed guard: 100,000 files, 12 checks; a 1,000,000 file corpus scanned cold in 9.2 min</li>
           <li>One window, six screens, resizable sidebar; 199 to 272 ms cold start quiet (W4 probe)</li>
           <li>Tray icon (Open, Pause, Resume, Quit), global hotkeys and one instance; closing the window releases the GPU session and stays near 35 MB</li>
@@ -89,15 +95,16 @@
       <div>
         <h3>Next</h3>
         <ul>
-          <li>A real 2% snapshot budget and restore preview</li>
-          <li>Installer, first-run flow and signed update</li>
-          <li>Search tuned against 30 real queries</li>
-          <li>Narrator pass, battery and low-RAM laptop tests, beta</li>
+          <li>A signed MSI and a clean-VM install, upgrade and uninstall test</li>
+          <li>Search tuned against 30 real user queries (the synthetic 30-query set passes 30 of 30)</li>
+          <li>Narrator pass, system text scale and contrast</li>
+          <li>Battery, low-RAM laptop and two-machine gate runs; the ten-person beta</li>
+          <li>An embedding trial (decision for 1.0: no; FTS5 + Rank stays)</li>
         </ul>
       </div>
     </div>
 
-    <p class="note">Filex is pre-0.1. The engine is real and measured. The screens are not all built. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">The full plan is in ROADMAP.md.</a></p>
+    <p class="note">Filex is built through W24 of the roadmap, with named gaps. The engine is real and measured. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">The full plan is in ROADMAP.md.</a></p>
     <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap still walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen from the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; the device rebuild alone takes 94 to 102 ms, and keeping it would hold 56 MB in the tray; scroll frames with a person scrolling have not been measured yet.</p>
   </div>
 </main>

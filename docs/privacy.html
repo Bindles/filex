@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Filex — Privacy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="how.html">How</a>
+      <a href="why.html">Why</a>
+      <a href="privacy.html" aria-current="page">Privacy</a>
+      <a href="blog/index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Privacy</p>
+    <h1>No account. No network. Your files stay yours.</h1>
+    <p class="lede">Filex has no server, no login and no telemetry. It reads what Windows already records and keeps one index on your PC.</p>
+
+    <h2>What Filex stores</h2>
+    <ul>
+      <li><strong>The index:</strong> <code>%LOCALAPPDATA%\Filex\filex.db</code> holds file paths, sizes, hashes, projects, events, sessions, notes, Wake cards and saved collections.</li>
+      <li><strong>Saved copies:</strong> <code>%LOCALAPPDATA%\Filex\blobs</code> holds old bytes for undo, inside a budget of 2% of the volume (at most 20 GB).</li>
+      <li><strong>Notes:</strong> <code>%LOCALAPPDATA%\Filex\notes</code> holds the monthly note files you write from the Inbox.</li>
+      <li><strong>Crash note:</strong> <code>%LOCALAPPDATA%\Filex\crash-note.txt</code> is written only after a crash. It stays on this PC and has one button to copy it.</li>
+      <li><strong>Settings:</strong> the sidebar width and the watched folder list live in the same folder.</li>
+    </ul>
+
+    <h2>What Filex never does</h2>
+    <ul>
+      <li>It never opens a network connection. The update check is off by default and only reads files you pass to it.</li>
+      <li>It never moves, renames or deletes a file on its own. Undo and restore run only when you click or type the command.</li>
+      <li>It never sends a telemetry event, a crash report or a usage count.</li>
+      <li>It never asks for an account, a login or a cloud sync.</li>
+    </ul>
+
+    <h2>Uninstall in under a minute</h2>
+    <ol>
+      <li>Open <strong>Settings &gt; Apps &gt; Installed apps</strong> and uninstall <strong>Filex</strong> (or run <code>msiexec /x Filex.msi</code>).</li>
+      <li>Delete <code>%LOCALAPPDATA%\Filex</code> to remove the index, saved copies and notes.</li>
+      <li>Your own files were never moved, so there is nothing else to undo.</li>
+    </ol>
+    <p>With the script install: run <code>installer\uninstall.ps1 -Purge</code>.</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Filex — if a thing goes away, Filex tells you and asks you what to do.</p>
+  </div>
+</footer>
+</body>
+</html>

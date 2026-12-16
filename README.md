@@ -4,7 +4,7 @@
 
 Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
 
-[Website](https://bindles.github.io/filex/) · [How it works](https://bindles.github.io/filex/how.html) · [Why](https://bindles.github.io/filex/why.html) · [Build log](https://bindles.github.io/filex/blog/)
+[Website](https://bindles.github.io/filex/) · [How it works](https://bindles.github.io/filex/how.html) · [Why](https://bindles.github.io/filex/why.html) · [Privacy](https://bindles.github.io/filex/privacy.html) · [Build log](https://bindles.github.io/filex/blog/)
 
 ## The promise
 
@@ -14,16 +14,16 @@ The promise is smaller and true: **if a thing goes away, Filex tells you, keeps 
 
 ## What works today
 
-Filex is an early build, built through W12 of the roadmap. This table is the truth, not the roadmap.
+Filex is built through W24 of the roadmap, with named gaps. This table is the truth, not the roadmap.
 
 | Part | State |
 |---|---|
 | Index, file identity, projects, sessions, rank, Wake queue, ledger | works |
 | NTFS change journal reader | works: 28.5M records/s, no admin needed |
-| CLI `filexd` (29 commands) | works: scan, check, journal, catchup, watch, roots, exclude, projects, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
+| CLI `filexd` (37 commands) | works: scan, check, journal, catchup, watch, roots, exclude, setup, projects, apps, collections, duplicates, timeline, resume, search, palette, note, notes, wake, answer, today, rescue, rank, pause, points, undo, crash-note, update, export, import, clock, log, snapshots, restore, stats, where, plus `scan --mft` |
 | GPUI window, six screens | works: Today, Timeline, Projects, Search/palette, Rescue, Inbox; resizable sidebar (`gpui-panes`); 199 ms cold start (W4 probe) |
-| Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets |
-| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.18 ms p95 over 100,000 events |
+| Search and palette (`Ctrl+K`) | works: FTS5 prefix, ranked by score then recency, keyset pages of 50, stops at 50 hits through the ordered index `files_ranked`, grouped files/projects/notes/actions, marked snippets, a "why this is here" line on each result |
+| Timeline | works: virtualised days, sessions and events; keyset pages of 400; page cost 0.14–0.27 ms p95 over 100,000 events |
 | Pause and Resume | works: tray items, `Ctrl+Shift+P` / `Ctrl+Shift+R`, a resume point (project, open files, one line), the Resume screen |
 | Undo | works: Undo control and `Ctrl+Z` for every ledger line; a delete comes back from the Recycle Bin first, then a saved copy, else a `no copy` line |
 | Inbox | works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once; shown on Today and the project card |
@@ -37,6 +37,13 @@ Filex is an early build, built through W12 of the roadmap. This table is the tru
 | Tray, hotkeys, single instance | works: tray icon (Open, Pause, Resume, Quit), `Ctrl+Shift+Space`, `Ctrl+Shift+P`, `Ctrl+Shift+R`, one instance; closing the window stays in the tray and releases the GPU session (about 35 MB) |
 | Crash safety | works: 10 forced kills during scan, write and checkpoint, 10 clean restarts, 0 corrupt reads |
 | MFT fast path | built behind `filexd scan --mft` and `filex-bench scan --mft`; needs Administrator rights, so it fails cleanly with error 5 on a standard account |
+| Apps (W14) | works: foreground watcher records programs, last run and run count; `filexd apps [--unused]`; Today shows an Apps band; an app unused for 30 days becomes a Wake card |
+| Collections and duplicates (W15) | works in core and CLI: `filexd collections add\|show\|remove` (live search, never a copy), `filexd duplicates [n]` (same content hash, never merged); no app view for duplicates yet |
+| First-run flow (W16) | works: Welcome panel in Today when no folder is watched (Choose a folder, the promise, default exclusions); `filexd setup <folder>`; installer sources in `installer/` (MSI not built or signed here) |
+| Crash note and update check (W17) | works: local `crash-note.txt` with a Copy button in the app and `filexd crash-note`; `filexd update --manifest <file> --payload <file>` checks SHA-256 and Authenticode, off by default, no network code |
+| Why this is here, writer confidence (W18, W20) | works: `rank::explain` line in search results; project view shows majority writer and confidence (process 1.0, content signature 0.7, unknown 0.3) |
+| Keys sheet, About speed (W21, W26) | works: `?` opens the keys sheet; palette action About speed shows version, working set MB, open ms and the no-network line |
+| Backup and export (W23) | works: `filexd export <file>` writes the whole index to one file; `filexd import <file>` checks integrity and keeps the old index as `.before-import` |
 | Shell namespace extension | cut from 1.0 (see `ROADMAP.md` §8) |
 
 ## The numbers
@@ -45,19 +52,35 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. This tabl
 
 | Measure | Value |
 |---|---|
-| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 57.4 s cold / 13.4 s warm in the final gate while other work loaded the PC |
+| Scan 100,000 files | 17.8 s cold (empty index) on a quiet PC; 45.7 s cold / 11.9 s warm in the final gate while other work loaded the PC |
 | Scan 1,000,000 files in 20,000 projects | 553.4 s cold (9.2 min); 142.2 s warm; 1,000,000 added, 0 missing |
-| Search p50 / p95, 100,000 files | 9.5 ms / 16.7 ms in the final gate under load; 4.6 ms / 7.9 ms standalone with ranked scores (budget 20 / 50 ms) |
-| Timeline page, 100,000 events | 0.14–0.25 ms p50, 0.18–0.27 ms p95 for 200 rows (budget 8 ms) |
+| Search p50 / p95, 100,000 files | 9.7 ms / 18.7 ms in the final gate under load; 4.6 ms / 7.9 ms standalone with ranked scores (budget 20 / 50 ms) |
+| Timeline page, 100,000 events | 0.14 ms p50, 0.16 ms p95 for 200 rows in the final gate (budget 8 ms) |
 | Rank rescore, 100,000 files | 2.15 s, 100,300 rows |
 | Change on disk to ledger line | 1.7 ms in the final gate; 0.6 to 2.0 ms across runs |
 | Change journal read | 28.5M records/s |
-| Tests | 84 pass; speed gate 12 checks |
-| App on disk | 10.06 MB |
-| Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W13) |
+| Tests | 93 pass; speed gate 12 checks; 30-query synthetic set 30 of 30, p95 5.11 ms |
+| App on disk | 10.13 MB |
+| Window memory | 58 to 60 MB (W4 probe; not re-measured in W5–W24) |
 | Tray memory | 35 to 38 MB working set (14 MB private settled; W4 probe) |
 | Warm reopen, tray to window | 118 to 155 ms across probes (target 100 ms; the D3D11 device rebuild alone takes 94 to 102 ms) |
 | Cold start | 199 to 272 ms quiet; up to 477 ms under load (budget 300 ms; W4 probe) |
+
+## Install in 3 lines
+
+```powershell
+cargo build --release
+powershell -ExecutionPolicy Bypass -File installer\install.ps1
+# Start Filex from the Start Menu, or run %LOCALAPPDATA%\Filex\bin\Filex.exe
+```
+
+The script installs for one user, with no admin rights. The WiX source for a
+per-user MSI is in `installer/filex.wxs` (`wix build installer/filex.wxs -o
+Filex.msi`); it was not built or signed on this machine.
+
+**Uninstall:** Settings > Apps > Installed apps > Filex, or run
+`installer\uninstall.ps1 -Purge` (the `-Purge` flag also deletes the index in
+`%LOCALAPPDATA%\Filex`). Your own files were never moved.
 
 ## Build and run
 
@@ -91,7 +114,9 @@ shows what happened.
 | `Ctrl+Shift+R` | Resume the last pause point |
 | `Ctrl+Z` | Undo the last ledger line |
 | `F8` | More search results / older timeline events |
+| `?` | Keys sheet |
 | `Esc` | Close an overlay |
+| `Ctrl+K` → About speed | Version, working set MB, open ms, no-network line |
 
 ### Command line extras
 
@@ -102,6 +127,13 @@ shows what happened.
 ./target/release/filexd.exe wake --history # past Keep / Snooze / Let go answers
 ./target/release/filexd.exe clock --once   # run the due periodic jobs once
 ./target/release/filexd.exe scan "D:\Work" --mft   # MFT fast path (needs Administrator)
+./target/release/filexd.exe apps           # programs seen, last run and run count
+./target/release/filexd.exe collections add notes lantern   # live saved search
+./target/release/filexd.exe duplicates     # same content hash, never merged
+./target/release/filexd.exe crash-note     # local crash note (no network)
+./target/release/filexd.exe export backup.db   # whole index in one file
+./target/release/filexd.exe import backup.db   # restore an exported index
+./target/release/filexd.exe setup "D:\Work"    # first-run: watch a folder
 ```
 
 ### Watched folders, exclusions and the fallback
@@ -122,7 +154,7 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 - **Fallback watcher.** A network share, a non-NTFS disk, or a volume whose journal cannot be opened cannot be covered by the journal reader. `filexd watch --fallback <folder>` watches such a folder with `ReadDirectoryChangesW` (raw Win32 calls, no new crate). It uses the same record shape and apply path, writes ledger lines with source `fallback`, and never touches the journal cursor. The app starts the same watcher for each root whose volume has no readable journal and walks those roots once at startup to cover changes made while it was closed.
 - **Rescan.** A journal gap queues the watched roots; a fallback buffer overflow queues its folder. `filexd rescan` walks the queued branches; `filexd rescan <folder>` adds that branch to the queue and walks the queue. A fallback overflow writes one `gap` line first, then walks its folder again.
 
-Limits today: the MFT success path and a 1M search run are not measured (the MFT call needs Administrator); the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; scroll frames with a person scrolling have not been measured; the window memory, cold start and warm open were measured in W4 and not re-measured after W5–W13. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray.
+Limits today: the MFT success path and a 1M search run are not measured (the MFT call needs Administrator); the app's journal watcher follows the system drive only (a root on another NTFS volume needs `filexd watch --volume <drive>`); a journal gap still walks every root because Filex does not know which folder changed; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; scroll frames with a person scrolling have not been measured; the window memory, cold start and warm open were measured in W4 and not re-measured after W5–W24. Warm reopen after closing to the tray takes 118 to 155 ms across probes, over the 100 ms target, because GPUI rebuilds the D3D11 device; keeping it would hold 56 MB in the tray. Not done yet: the MSI was not built or signed and install/upgrade/uninstall on a clean VM was not run; the 30-query set is synthetic and Rank was not tuned against real queries; the embedding spike was not run (decision for 1.0: no); Narrator and system text scale/contrast were not done; battery, 4 GB laptop and two-machine gate runs were not done; the ten-person beta was not done; the duplicate view has no app screen; a real full-disk snapshot run was not done.
 
 ### The speed guard
 
