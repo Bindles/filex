@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build log 01: the first week, and the bug the benchmark found — Filex</title>
 <meta name="description" content="How the Filex journal reader reached 28.5M records a second, and how a 100,000 file scan exposed an O(n²) search index.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/first-week.html">
+<meta property="og:title" content="Build log 01: the first week, and the bug the benchmark found">
+<meta property="og:description" content="How the Filex journal reader reached 28.5M records a second, and how a 100,000 file scan exposed a quadratic search index.">
+<meta property="og:type" content="article">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -15,7 +19,8 @@
     <nav aria-label="Site">
       <a href="../how.html">How</a>
       <a href="../why.html">Why</a>
-      <a href="index.html">Blog</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
   </div>
@@ -26,6 +31,7 @@
     <p class="eyebrow">Build log 01</p>
     <h1>The week the benchmark found the bug.</h1>
     <p class="meta">14 December 2026 &middot; 6 minutes &middot; Bindles</p>
+    <p class="note">This is a dated build log. For the latest numbers and status, read <a href="speed-and-1-0.html">Build log 04</a> or the <a href="../index.html">home page</a>.</p>
 
     <p>This is the first public commit. Filex is a local-first workspace for Windows, built on one promise: you cannot lose work silently. The plan is 26 weeks. This is what week one taught us.</p>
 
@@ -59,6 +65,7 @@
     <p>Week two connects the journal to the index, so a change on disk becomes a row while the app is open. Then the tray, the hotkey, Pause and Resume, and the Wake review screen.</p>
     <p>The repo is public now. The design, the roadmap and every measured number are in it. If the promise sounds like something you want on your machine, watch the repo. If a number looks too good, run the gate yourself.</p>
 
+    <p>Next build log: <a href="week-two.html">Build log 02: the journal becomes the index &rarr;</a> &middot; <a href="index.html">All build logs</a></p>
     <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
   </div>
 </main>

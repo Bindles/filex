@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build log 02: the journal becomes the index — Filex</title>
 <meta name="description" content="Week two: the NTFS journal feeds the index. A v4 bug, a gap walked end to end, and the three bugs a review found before the commit.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/week-two.html">
+<meta property="og:title" content="Build log 02: the journal becomes the index">
+<meta property="og:description" content="Week two: the NTFS journal feeds the index. A v4 bug, a gap walked end to end, and the three bugs a review found before the commit.">
+<meta property="og:type" content="article">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -15,7 +19,8 @@
     <nav aria-label="Site">
       <a href="../how.html">How</a>
       <a href="../why.html">Why</a>
-      <a href="index.html">Blog</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
   </div>
@@ -26,6 +31,7 @@
     <p class="eyebrow">Build log 02</p>
     <h1>The journal becomes the index.</h1>
     <p class="meta">15 December 2026 &middot; 6 minutes &middot; Bindles</p>
+    <p class="note">This is a dated build log. For the latest numbers and status, read <a href="speed-and-1-0.html">Build log 04</a> or the <a href="../index.html">home page</a>.</p>
 
     <p>Last week the journal reader ran at 28.5M records a second. It was fast and it was useless: nothing listened. This week a change on disk becomes a row, a ledger line and a moving cursor while the app runs.</p>
     <p>Two commands carry it. <code>filexd watch</code> follows the journal live. <code>filexd catchup</code> reads what happened while nothing ran, then stops. The window starts the same loop when it opens.</p>
@@ -73,6 +79,7 @@
     <p>Week three is the watched roots and the journal fallback: a way to choose folders, and a second watcher for folders that NTFS does not cover. The tray and Pause come later.</p>
     <p>The repo is public. Run the gate yourself before you believe a number on this page.</p>
 
+    <p>More build logs: <a href="first-week.html">&larr; Build log 01</a> &middot; <a href="week-three.html">Build log 03 &rarr;</a> &middot; <a href="index.html">All build logs</a></p>
     <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
   </div>
 </main>

@@ -5,13 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Filex — you cannot lose work silently</title>
 <meta name="description" content="Filex is a local-first workspace for Windows. It watches your folders, remembers what you were doing, and asks before anything goes quiet.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/">
+<meta property="og:title" content="Filex — you cannot lose work silently">
+<meta property="og:description" content="A local-first workspace for Windows. Your files stay where they are. No account, no telemetry, no network call.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://filex-9a9bz1.freebuff.site/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="landing">
 <header class="nav">
   <div class="wrap">
-    <a class="brand" href="index.html">Filex</a>
+    <a class="brand" href="index.html" aria-current="page">Filex</a>
     <nav aria-label="Site">
       <a href="how.html">How</a>
       <a href="why.html">Why</a>
@@ -29,12 +34,13 @@
     <p class="lede">Filex watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.</p>
     <p class="actions">
       <a class="button" href="how.html">How it works</a>
+      <a class="quiet" href="blog/speed-and-1-0.html">Latest build log &rarr;</a>
       <a class="quiet" href="https://github.com/Bindles/filex">Read the code &rarr;</a>
     </p>
 
     <div class="numbers" role="list" aria-label="Measured on one Windows 11 PC">
-      <div role="listitem"><b>4.4 to 4.5 s</b><span>100,000 files, cold scan in the latest three clean release gate runs on the rank build (4.53, 4.36 and 4.38 s); three earlier gates on that build under outside load passed at 9.1 to 28.8 s; 4.2 to 15.3 s in the thirteen before (nineteen runs total)</span></div>
-      <div role="listitem"><b>1.5 to 1.7 ms</b><span>change on disk to ledger line, latest three clean gates (nineteen release gate runs)</span></div>
+      <div role="listitem"><b>4.4 to 4.5 s</b><span>100,000 files, cold scan in the latest three clean release gate runs</span></div>
+      <div role="listitem"><b>1.5 to 1.7 ms</b><span>change on disk to ledger line, latest three clean release gate runs</span></div>
       <div role="listitem"><b>10.25 MB</b><span>app on disk</span></div>
       <div role="listitem"><b>0</b><span>accounts, servers, calls</span></div>
     </div>
@@ -62,53 +68,47 @@
     </section>
 
     <h2>Where it stands</h2>
+    <p>Filex is built through W24 of the roadmap, with named gaps. The engine, the CLI and the six-screen window are real and measured.</p>
     <div class="status">
       <div>
         <h3>Works today</h3>
         <ul>
-          <li>Index, file identity, projects, sessions</li>
-          <li>The change journal reader: 28.5M records a second</li>
-          <li>The live watcher: a change becomes a row and a ledger line in 1.5 to 1.7 ms in the latest three clean release gate runs (nineteen runs total)</li>
-          <li>Watched roots and exclusion patterns: scan and watch honor both; add them with the CLI</li>
-          <li>A fallback watcher for folders with no readable journal (network share, non-NTFS disk); the app starts it for those roots</li>
-          <li>A rescan queue: a gap or fallback overflow queues folders; <code>filexd rescan</code> walks only them</li>
-          <li>Rank, sessions, ledger and the Wake queue; rank rescore computes project best in the file loop and updates the file score copy in the same loop, 489–504 ms on 100,000 files against 622.6–662.7 ms old (1M not re-run after this fix)</li>
-          <li>Six screens: Today, Timeline, Projects, Search, Rescue, Inbox</li>
-          <li>Ctrl+K search and palette: grouped results, marked snippets, keyset pages of 50; p50 0.63 to 0.64 ms, p95 0.90 to 0.94 ms in the latest three clean release gate runs on 100,000 files on the rank build (three earlier on that build under outside load passed at 1.52 to 12.20 / 4.09 to 15.85 ms; earlier thirteen runs: 0.78 to 1.08 / 1.41 to 1.74 ms on the previous final binary, 0.48 to 1.20 / 0.82 to 7.69 ms after the bounded walk and 4.67 to 9.58 / 8.12 to 30.01 ms before it; 4.7 / 8.0 ms in the quiet startup-profile gate); a bounded walk over ranked rows, an FTS5 probe for non-ASCII rows, a match-list path for non-ASCII/underscore tokens and cap misses, a probe walk for dense non-ASCII/underscore queries, and exact FTS5 as the last fallback; on the 1M index p50 0.58 / p95 0.84 ms (500 word queries) and 30-query p95 0.72 ms on the final build (first A/B 0.56 / 0.73 ms and 0.92 ms), budgets met on the 500-query word set (before: 98.23 / 179.94 ms and 49.22 ms); edge queries at 1M are 0.19 to 18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms)</li>
-          <li>Pause and Resume: tray icon, Ctrl+Shift+P / Ctrl+Shift+R, a resume point with project, files and a note</li>
-          <li>Undo for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear <code>no copy</code> mark</li>
-          <li>Inbox: Ctrl+Shift+Space writes one line to a monthly note and the index at once</li>
-          <li>Timeline: virtualised days, sessions and events; keyset pages of 400; page cost 0.16 to 0.22 ms p95 in the latest three clean release gate runs on the rank build (0.20 to 0.60 ms p95 across earlier clean runs; 0.68 to 7.44 ms in three gates under outside load; nineteen runs total, all under the 8 ms budget)</li>
-          <li>Foreground window watcher: opens, session length (estimated marked), writer attribution with confidence</li>
-          <li>Apps: programs seen, last run and run count; an app unused for 30 days becomes a Wake card</li>
-          <li>Live collections (never a copy) and duplicate groups by content hash (never merged)</li>
-          <li>"Why this is here" line on every search result; project view shows the majority writer</li>
-          <li>First-run Welcome panel, local crash note with a Copy button, opt-in update check with SHA-256 and Authenticode (no network), one-file export and import</li>
-          <li>Error paths: a locked, read-only, simulated-full or corrupt index, a missing watched folder or journal volume, and a failed undo copy give one clear message; the app shows a banner when the index cannot open</li>
-          <li>Keys sheet on <code>?</code> and an About speed panel</li>
-          <li>Catch-up with four named paths and a nightly disk-versus-index report that fixes nothing</li>
-          <li>The command line, 37 commands</li>
-          <li>The speed guard: 100,000 files, 12 checks (12 of 12 pass in nineteen release gate runs on 16 Dec, latest three clean on the rank build at 10.25 MB; three earlier on that build under outside load also passed); a 1,000,000 file corpus scanned cold in about 1.25 min (74 to 75 s) and warm in 15 to 17 s (16 Dec re-runs: 216 s / 36 s and 171 s / 32 s); on the 1M index a bounded search walk and match-list path give p50 0.58 / p95 0.84 ms and 30-query p95 0.72 ms on the final build (first A/B 0.56 / 0.73 ms and 0.92 ms; budgets met on the 500-query word set; before 98.23 / 179.94 and 49.22 ms), edge queries are 0.19 to 18.72 ms except an underscore phrase of two common words at 51.46 ms, rank takes 10.04 s in the A/B (final-build reruns 19.10 / 11.70 s; before 23.83 s; 1M not re-run after the 16 Dec follow-up; 100k rank 489 to 504 ms against 622.6 to 662.7 ms old in final three pairs), and the app measured 400 to 427 ms cold, 267 to 281 ms warm and 81 to 112 MB working set after the Today Alive cap (before: 746 to 763 MB on 19,994 cards; app numbers from the Today-cap build)</li>
-          <li>One window, six screens, resizable sidebar; 0.3 s cold start on the 100,000-file bench index (292 to 300 ms; 295 to 301 ms on an empty DB; 199 to 272 ms quiet in W4); 400 to 427 ms cold and 267 to 281 ms warm on the 1M index (budgets 300 / 100 / 40 ms missed there)</li>
-          <li>Tray icon (Open, Pause, Resume, Quit), global hotkeys and one instance; closing the window releases the GPU session and stays near 35 MB</li>
+          <li>Index, file identity, projects, sessions, Rank, ledger and Wake queue.</li>
+          <li>NTFS journal reader at 28.5M records/s; live watcher with 0 lost in a 4,000-file bench.</li>
+          <li>Six screens: Today, Timeline, Projects, Search/palette, Rescue, Inbox.</li>
+          <li>Search and palette (<code>Ctrl+K</code>): p50 0.63–0.64 ms / p95 0.90–0.94 ms on 100,000 files in the latest clean gates; p50 0.58 / p95 0.84 ms on the earlier 1M index; 30-query set 30 of 30 sensible.</li>
+          <li>Rank rescore: 489–504 ms on 100,000 files against 622.6–662.7 ms before (final three A/B pairs); 1M earlier reading 10.04 s, not re-run after the fix.</li>
+          <li>Timeline: 0.16–0.22 ms p95 for 200-event pages over 100,000 events; 0 duplicates.</li>
+          <li>Watched roots, exclusions, fallback watcher for folders without a journal, and targeted rescan.</li>
+          <li>Catch-up with four named paths and a nightly disk-versus-index report that fixes nothing.</li>
+          <li>Pause and Resume, Undo for every ledger line, Inbox, snapshots and restore preview.</li>
+          <li>Foreground window watcher: opens, sessions, writer confidence; apps and unused-app Wake cards.</li>
+          <li>Live collections, duplicate groups by content hash, export and import.</li>
+          <li>First-run Welcome panel, error paths and app banner, local crash note, opt-in local update check.</li>
+          <li>Keys sheet on <code>?</code>, About speed panel, tray icon, global hotkeys and one instance.</li>
+          <li>The command line: 37 commands.</li>
         </ul>
       </div>
       <div>
-        <h3>Next</h3>
+        <h3>Next for 1.0</h3>
         <ul>
-          <li>A signed MSI and a clean-VM install, upgrade and uninstall test</li>
-          <li>Search tuned against 30 real user queries (the synthetic 30-query set passes 30 of 30)</li>
-          <li>Narrator pass, system text scale and contrast</li>
-          <li>Battery, low-RAM laptop and two-machine gate runs; the ten-person beta</li>
-          <li>An embedding trial (decision for 1.0: no; FTS5 + Rank stays)</li>
-          <li>1M index re-measure on the current build and app tuning: cold start 400 to 427 ms, warm open 267 to 281 ms and working set 81 to 112 MB (five of six readings over 90 MB) still miss the 100k budgets; search and the 30-query target meet on the 500-query word set (edge queries 0.19 to 18.72 ms except an underscore phrase of two common words at 51.46 ms)</li>
-          <li>Ordered 1.0 work queue for the next agent (P0, P1, P2, file map, verify commands, rules): <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md section 10</a>; newest numbers in <a href="blog/speed-and-1-0.html">build log 04</a></li>
+          <li>Build and sign the MSI; test install, upgrade and uninstall on a clean VM.</li>
+          <li>Rebuild a 1M index on the current build and re-measure search, rank, the app and Timeline.</li>
+          <li>Fix or record the three 1M app misses: cold start 400–427 ms, warm open 267–281 ms and working set 81–112 MB on the earlier Today-cap build (budgets in <code>bench/budgets.toml</code>).</li>
+          <li>Test 30 real user queries; the current 30-query set is synthetic.</li>
+          <li>Run a second machine, low-RAM laptop, battery and idle-CPU check.</li>
+          <li>Narrator pass, system text scale and contrast.</li>
+          <li>Ten-person beta, then tag and publish 1.0.</li>
         </ul>
       </div>
     </div>
 
-    <p class="note">Filex is built through W24 of the roadmap, with named gaps. The engine is real and measured. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">The full plan is in ROADMAP.md</a>; section 10 is the 1.0 work queue and handoff. The newest build log is <a href="blog/speed-and-1-0.html">Build log 04: rank is 20% faster, and the road to 1.0</a>.</p>
-    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap still walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen from the tray takes 138 to 152 ms on an empty DB and 163 to 164 ms on the 100,000-file bench index (118 to 155 ms in W4), over its 100 ms target and 40 ms first-frame target, because GPUI rebuilds the D3D11 device (93 to 97 ms) and the window renderer (46 to 59 ms); the app's data part is 12 to 14 ms, and keeping the device would hold 56 MB in the tray; on the 1M index a bounded search walk, match-list path and rank rescore that computes project best in the file loop meet the 20 / 50 ms search budgets on the 500-query word set and the 40 ms 30-query target (final build p50 0.58 / p95 0.84 ms, 30-query p95 0.72 ms; first A/B 0.56 / 0.73 ms and 0.92 ms; before 98.23 / 179.94 ms and 49.22 ms; rank 10.04 s in the A/B, 11.70 s on a later warm rerun, before 23.83 s; 1M rank not re-run after the 16 Dec follow-up, 100k rank 489 to 504 ms), while edge queries at 1M are 0.19 to 18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms; dense non-ASCII or underscore queries with more than 8,192 matches still use the exact FTS5 query); cold start 400 to 427 ms, warm open 267 to 281 ms and window memory 81 to 112 MB (five of six readings over 90 MB) still miss the 100k budgets on the Today-cap build; the Today Alive cap of 20 cards cut 1M window memory from about 750 MB, and the Projects list builds only visible rows; Timeline and old-schema migration on 1M are not measured; scroll frames with a person scrolling have not been measured yet. Error paths tested: locked, read-only, simulated-full (SQLite page cap) and corrupt index, missing watched folder, unavailable root in the nightly check, failed undo copy and missing journal volume; a real full disk and a real network share were not run.</p>
+    <h2>The speed guard</h2>
+    <p>12 checks over 100,000 files. All 19 release gate runs on 16 Dec pass every check; the latest three clean runs on the rank build gave 4.4–4.5 s cold scan, 0.96–0.97 s warm scan, 0.63–0.64 ms search p50, 0.159–0.218 ms timeline p95 and a 10.25 MB binary. Three earlier runs on that build overlapped another process at about 60% CPU and also passed 12 of 12.</p>
+    <p class="note">On the earlier 1M index, scan took 170.81 s cold / 32.26 s warm; search met its budgets on the 500-query word set; rank took 10.04 s in the A/B (11.70 s warm rerun); and the app still missed its cold-start, warm-open and memory budgets. One edge phrase, <code>flint_cloud</code>, took 51.46 ms with 4,124 matches, over its budget. The full log is <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
+
+    <p class="note">Filex is built through W24 of the roadmap, with named gaps. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10 is the detailed 1.0 work queue and handoff for the next agent. The newest build log is <a href="blog/speed-and-1-0.html">Build log 04: rank is 20% faster, and the road to 1.0</a>.</p>
+    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen rebuilds the D3D11 device (93–97 ms) and the window renderer (46–59 ms), so it misses its targets; Timeline and old-schema migration on 1M are not measured; scroll frames with a person scrolling are not measured; a real full disk snapshot and a second machine are not tested; the MSI is not built or signed. Error paths tested: locked, read-only, simulated-full (SQLite page cap) and corrupt index, missing watched folder, unavailable root in the nightly check, failed undo copy and missing journal volume. The newest numbers and limits are in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
   </div>
 </main>
 

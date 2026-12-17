@@ -1,0 +1,8 @@
+{
+  "name": "Filex",
+  "siteId": "55199ae5-7e51-4fb0-bb2a-6ba1170acdeb",
+  "previewUrl": "https://filex-9a9bz1-preview.freebuff.site",
+  "productionUrl": "https://filex-9a9bz1.freebuff.site",
+  "sourceDirectory": "docs",
+  "manifest": "site/manifest.json"
+}

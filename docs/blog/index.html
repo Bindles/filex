@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blog — Filex</title>
-<meta name="description" content="Build logs from Filex: what was measured, what broke, what changed.">
+<meta name="description" content="Build logs from Filex: what was measured, what broke, what changed, and the road to 1.0.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -15,7 +16,8 @@
     <nav aria-label="Site">
       <a href="../how.html">How</a>
       <a href="../why.html">Why</a>
-      <a href="index.html">Blog</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
   </div>
@@ -23,29 +25,32 @@
 
 <main>
   <div class="wrap">
-    <p class="eyebrow">Blog</p>
+    <p class="eyebrow">Build log</p>
     <h1>Build logs, with the numbers.</h1>
     <p class="lede">What was measured, what broke, and what changed. No announcements, no roadshow.</p>
+    <p class="note">New to Filex? Start with <a href="speed-and-1-0.html">Build log 04</a> for the latest numbers and the 1.0 plan, or read the <a href="../index.html">home page</a> for the short version. Every post keeps its original date and numbers.</p>
 
     <h2><a href="speed-and-1-0.html">Build log 04: rank is 20% faster, and the road to 1.0</a></h2>
-    <p class="meta">16 December 2026 &middot; 9 minutes</p>
+    <p class="meta">16 December 2026 &middot; 9 minutes &middot; Bindles</p>
     <p>How rank rescore got about 20% faster on 100,000 files, what the 1,000,000-file index measured, what still misses, and the exact 1.0 work queue for the next agent.</p>
     <p><a href="speed-and-1-0.html">Read the post &rarr;</a></p>
 
     <h2><a href="week-three.html">Build log 03: the folders Filex watches, and the ones it cannot hear</a></h2>
-    <p class="meta">15 December 2026 &middot; 6 minutes</p>
+    <p class="meta">15 December 2026 &middot; 6 minutes &middot; Bindles</p>
     <p>Watched roots, a skip list that matches one name, and a second watcher for folders with no journal. Plus the bug a review found in the new rescan.</p>
     <p><a href="week-three.html">Read the post &rarr;</a></p>
 
     <h2><a href="week-two.html">Build log 02: the journal becomes the index</a></h2>
-    <p class="meta">15 December 2026 &middot; 6 minutes</p>
+    <p class="meta">15 December 2026 &middot; 6 minutes &middot; Bindles</p>
     <p>The journal now feeds the index: a change becomes a row in about a millisecond. A v4 record bug, a gap walked on purpose, and the three bugs a review found before the commit.</p>
     <p><a href="week-two.html">Read the post &rarr;</a></p>
 
     <h2><a href="first-week.html">Build log 01: the first week, and the bug the benchmark found</a></h2>
-    <p class="meta">14 December 2026 &middot; 6 minutes</p>
+    <p class="meta">14 December 2026 &middot; 6 minutes &middot; Bindles</p>
     <p>The journal reader hit 28.5M records a second. The first 100,000 file scan did not finish. One index, one key, and the gate earned its place on day one.</p>
     <p><a href="first-week.html">Read the post &rarr;</a></p>
+
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
   </div>
 </main>
 

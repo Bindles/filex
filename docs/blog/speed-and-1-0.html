@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build log 04: rank is 20% faster, and the road to 1.0 — Filex</title>
 <meta name="description" content="How rank rescore got about 20% faster on 100,000 files, what the 1,000,000-file index measured, and the exact work queue for 1.0.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/speed-and-1-0.html">
+<meta property="og:title" content="Build log 04: rank is 20% faster, and the road to 1.0">
+<meta property="og:description" content="How rank rescore got about 20% faster on 100,000 files, what the 1,000,000-file index measured, and the exact work queue for 1.0.">
+<meta property="og:type" content="article">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../style.css">
 </head>
@@ -15,7 +19,8 @@
     <nav aria-label="Site">
       <a href="../how.html">How</a>
       <a href="../why.html">Why</a>
-      <a href="index.html">Blog</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
       <a href="https://github.com/Bindles/filex">GitHub</a>
     </nav>
   </div>
@@ -27,7 +32,9 @@
     <h1>Rank is 20% faster, and the road to 1.0.</h1>
     <p class="meta">16 December 2026 &middot; 9 minutes &middot; Bindles</p>
 
-    <p>The last passes made search meet its 20 / 50 ms budgets on a 1,000,000-file index (p50 0.58 / p95 0.84 ms), and cut rank rescore on 100,000 files by about 20%. Then we profiled rank again on 100,000 files and found one more place where the work repeated itself. This post records the change, the numbers, the limits, and what a different agent should do next for 1.0.</p>
+    <p>The earlier passes made search meet its budgets on a 1,000,000-file index (p50 0.58 ms / p95 0.84 ms) and put rank rescore in one transaction. This pass profiles rank again on 100,000 files, finds one more place where the work repeated itself, and cuts rescore time by about 20%. This post records the change, the numbers, the limits, and what a different agent should do next for 1.0.</p>
+
+    <p class="note"><strong>At a glance:</strong> 100,000-file rank rescore fell from 622.6–662.7 ms to 489.1–504.2 ms in the final three A/B pairs (median 629.1 &rarr; 502.0 ms; about 20% faster). All 121 tests pass and 19 release gate runs pass 12 of 12 checks. 1M rank was not re-run after this fix, and the 1M app budgets still miss. The next steps are a signed MSI and clean-VM test, a 1M re-measure, real user queries, a second machine and a small beta.</p>
 
     <h2>Where the time went</h2>
     <p>A full rank rescore rewrites a score for every live file and every project. On the 100,000-file gate index that is 100,300 rows. In a Python profile of the old code, before the change, the big pieces were:</p>
@@ -80,8 +87,9 @@
 cargo build --release --workspace
 ./target/release/filex-bench.exe gate
 ./target/release/filex-bench.exe queries</code></pre>
-    <p>For the rank A/B, copy the 100k gate index to a temp folder, run <code>filex-bench rank --home &lt;copy&gt;</code> with the old and new build, and compare <code>rank</code> rows and <code>files.score</code>. The old binary is commit <code>cd46b52</code>; this change is the next commit. Keep the copy outside the repo and delete it when done.</p>
+    <p>For the rank A/B, copy the 100k gate index to a temp folder, run <code>filex-bench rank --home &lt;copy&gt;</code> with the old and new build, and compare <code>rank</code> rows and <code>files.score</code>. The old binary is commit <code>cd46b52</code>; the speed change is commit <code>e187744</code>. Keep the copy outside the repo and delete it when done.</p>
 
+    <p>More build logs: <a href="week-three.html">&larr; Build log 03: watched folders and the fallback watcher</a> &middot; <a href="index.html">All build logs</a></p>
     <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
   </div>
 </main>
