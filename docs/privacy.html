@@ -51,17 +51,18 @@
 
     <h2>Uninstall in under a minute</h2>
     <ol>
-      <li>Open <strong>Settings &gt; Apps &gt; Installed apps</strong> and uninstall <strong>Filex</strong> (or run <code>msiexec /x Filex.msi</code>).</li>
+      <li>Open <strong>Settings &gt; Apps &gt; Installed apps</strong> and uninstall <strong>Filex</strong>, or run the script uninstaller from the repo.</li>
       <li>Delete <code>%LOCALAPPDATA%\Filex</code> to remove the index, saved copies and notes.</li>
       <li>Your own files were never moved, so there is nothing else to undo.</li>
     </ol>
-    <p>With the script install: run <code>installer\uninstall.ps1 -Purge</code>.</p>
+    <p>With the script install, run <code>powershell.exe -ExecutionPolicy Bypass -File installer/uninstall.ps1 -Purge</code> from the repo. Without <code>-Purge</code>, the index stays in <code>%LOCALAPPDATA%\Filex</code>. The MSI is not built yet.</p>
   </div>
 </main>
 
 <footer>
   <div class="wrap">
-    <p>Filex — if a thing goes away, Filex tells you and asks you what to do.</p>
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
   </div>
 </footer>
 </body>

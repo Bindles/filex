@@ -65,21 +65,21 @@
       <li>Rows go from SQLite to the screen without a serialise step.</li>
       <li>The index is read before the window opens. A frame does no disk work.</li>
       <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
-      <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside its 40 MB budget.</li>
-      <li>The timeline pages with keyset cursors: 0.16 to 0.22 ms p95 in the latest three clean gates for a 200-event page over 100,000 events, 0.20 to 0.60 ms in earlier clean gates, and 0.68 to 7.44 ms in three gates under outside load (all nineteen runs under the 8 ms budget).</li>
+      <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside the tray budget in <code>bench/budgets.toml</code>.</li>
+      <li>The timeline pages with keyset cursors: 0.16 to 0.22 ms p95 in the latest three clean gates for a 200-event page over 100,000 events, 0.20 to 0.60 ms in earlier clean gates, and 0.68 to 7.44 ms in three gates under outside load (all nineteen runs under the timeline budget in <code>bench/budgets.toml</code>). The app uses 400-event pages.</li>
       <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
       <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
       <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
       <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Rank keeps its score on the file row. p50 0.63–0.64 ms, p95 0.90–0.94 ms in the latest three clean gates (nineteen runs on 16 Dec pass 12 checks each); 0.58 / 0.75 ms standalone with 500 queries after the bounded walk, on 100,000 files. On the 1M index earlier: p50 0.58 / p95 0.84 ms and 30-query p95 0.72 ms.</li>
     </ul>
-    <p class="note">One law is still a miss: warm reopen from the tray takes 138 to 164 ms against the 100 ms target (118 to 155 ms in W4), because GPUI rebuilds the D3D11 device and the window renderer. The app's own data read is 12 to 14 ms; the rest is the GPU floor.</p>
+    <p class="note">One law is still a miss: warm reopen from the tray takes 138 to 164 ms against the warm-open budget in <code>bench/budgets.toml</code> (118 to 155 ms in W4), because GPUI rebuilds the D3D11 device and the window renderer. The app's own data read is 12 to 14 ms; the rest is the GPU floor.</p>
 
     <h2>What 1.0 still needs</h2>
     <p>The feature work through W24 is built. The 1.0 queue is packaging and proof, not new screens:</p>
     <ol>
       <li>Build and sign the MSI, then test install, upgrade and uninstall on a clean VM.</li>
       <li>Rebuild a 1M index on the current build and re-measure search, rank, the app and Timeline.</li>
-      <li>Fix or record the three 1M app misses: cold start 400–427 ms (budget 300), warm open 267–281 ms (budgets 40 / 100), working set 81–112 MB (budget 90). Today load is 55 ms at 1M because its query reads last-event and rank data once per project (20,000 projects).</li>
+      <li>Fix or record the three 1M app misses: cold start 400–427 ms, warm open 267–281 ms, working set 81–112 MB on the earlier Today-cap build (limits in <code>bench/budgets.toml</code>). Today load is 55 ms at 1M because its query reads last-event and rank data once per project (20,000 projects).</li>
       <li>Test 30 real queries; the current 30-query set is synthetic and passes 30 of 30.</li>
       <li>Run a second machine, a low-RAM laptop, battery and idle-CPU checks.</li>
       <li>Do the Narrator and text-scale pass, the ten-person beta, then tag 1.0.</li>

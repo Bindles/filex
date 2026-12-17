@@ -78,7 +78,7 @@
           <li>Six screens: Today, Timeline, Projects, Search/palette, Rescue, Inbox.</li>
           <li>Search and palette (<code>Ctrl+K</code>): p50 0.63–0.64 ms / p95 0.90–0.94 ms on 100,000 files in the latest clean gates; p50 0.58 / p95 0.84 ms on the earlier 1M index; 30-query set 30 of 30 sensible.</li>
           <li>Rank rescore: 489–504 ms on 100,000 files against 622.6–662.7 ms before (final three A/B pairs); 1M earlier reading 10.04 s, not re-run after the fix.</li>
-          <li>Timeline: 0.16–0.22 ms p95 for 200-event pages over 100,000 events; 0 duplicates.</li>
+          <li>Timeline: bench 200-event pages 0.16–0.22 ms p95 over 100,000 events, 0 duplicates; the app uses 400-event pages.</li>
           <li>Watched roots, exclusions, fallback watcher for folders without a journal, and targeted rescan.</li>
           <li>Catch-up with four named paths and a nightly disk-versus-index report that fixes nothing.</li>
           <li>Pause and Resume, Undo for every ledger line, Inbox, snapshots and restore preview.</li>
@@ -94,7 +94,7 @@
         <ul>
           <li>Build and sign the MSI; test install, upgrade and uninstall on a clean VM.</li>
           <li>Rebuild a 1M index on the current build and re-measure search, rank, the app and Timeline.</li>
-          <li>Fix or record the three 1M app misses: cold start 400–427 ms, warm open 267–281 ms and working set 81–112 MB on the earlier Today-cap build (budgets in <code>bench/budgets.toml</code>).</li>
+          <li>Fix or record the three 1M app misses (cold start, warm open, memory) from the earlier Today-cap build; limits are in <code>bench/budgets.toml</code>.</li>
           <li>Test 30 real user queries; the current 30-query set is synthetic.</li>
           <li>Run a second machine, low-RAM laptop, battery and idle-CPU check.</li>
           <li>Narrator pass, system text scale and contrast.</li>
@@ -107,8 +107,8 @@
     <p>12 checks over 100,000 files. All 19 release gate runs on 16 Dec pass every check; the latest three clean runs on the rank build gave 4.4–4.5 s cold scan, 0.96–0.97 s warm scan, 0.63–0.64 ms search p50, 0.159–0.218 ms timeline p95 and a 10.25 MB binary. Three earlier runs on that build overlapped another process at about 60% CPU and also passed 12 of 12.</p>
     <p class="note">On the earlier 1M index, scan took 170.81 s cold / 32.26 s warm; search met its budgets on the 500-query word set; rank took 10.04 s in the A/B (11.70 s warm rerun); and the app still missed its cold-start, warm-open and memory budgets. One edge phrase, <code>flint_cloud</code>, took 51.46 ms with 4,124 matches, over its budget. The full log is <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
 
-    <p class="note">Filex is built through W24 of the roadmap, with named gaps. This page says what works, not what is planned. <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10 is the detailed 1.0 work queue and handoff for the next agent. The newest build log is <a href="blog/speed-and-1-0.html">Build log 04: rank is 20% faster, and the road to 1.0</a>.</p>
-    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen rebuilds the D3D11 device (93–97 ms) and the window renderer (46–59 ms), so it misses its targets; Timeline and old-schema migration on 1M are not measured; scroll frames with a person scrolling are not measured; a real full disk snapshot and a second machine are not tested; the MSI is not built or signed. Error paths tested: locked, read-only, simulated-full (SQLite page cap) and corrupt index, missing watched folder, unavailable root in the nightly check, failed undo copy and missing journal volume. The newest numbers and limits are in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
+    <p class="note">The 1.0 queue and handoff are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The newest build log is <a href="blog/speed-and-1-0.html">Build log 04: rank is 20% faster, and the road to 1.0</a>.</p>
+    <p class="note">Limits today: the app&rsquo;s journal watcher follows the system drive only; a journal gap walks every root; the fallback has run on a local folder, not a real network share; the MFT fast path needs Administrator rights; warm reopen misses its target because GPUI rebuilds the D3D11 device and window renderer; Timeline and old-schema migration on 1M are not measured; scroll frames, a full-disk snapshot, a second machine and clean-VM install are untested; the MSI is not built or signed. Other gaps and the tested error paths are in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a> and <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10.</p>
   </div>
 </main>
 

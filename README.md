@@ -18,14 +18,12 @@ Rust 1.100 is pinned in `rust-toolchain.toml`. Run these commands from the repo 
 
 ```powershell
 cargo build --release
-powershell -ExecutionPolicy Bypass -File installer\install.ps1
-# Start Filex from the Start Menu, or run:
-# %LOCALAPPDATA%\Filex\bin\Filex.exe
+powershell.exe -ExecutionPolicy Bypass -File installer/install.ps1
 ```
 
-The script installs for one user and needs no admin rights. The WiX source for a per-user MSI is in `installer/filex.wxs`; it was not built or signed on this machine.
+The script installs for one user and needs no admin rights. Start Filex from the Start Menu. The installed app is `%LOCALAPPDATA%\Filex\bin\Filex.exe` and the installed CLI is `%LOCALAPPDATA%\Filex\bin\filexd.exe` (PowerShell: `& "$env:LOCALAPPDATA\Filex\bin\Filex.exe"`; Git Bash: `"$LOCALAPPDATA/Filex/bin/Filex.exe"`). The WiX source for a per-user MSI is in `installer/filex.wxs`; it was not built or signed on this machine.
 
-**Uninstall:** open Settings > Apps > Installed apps > Filex, or run `installer\uninstall.ps1 -Purge`. The `-Purge` flag also removes the index in `%LOCALAPPDATA%\Filex`. Your own files are never moved.
+**Uninstall:** open Settings > Apps > Installed apps > Filex, or from the repo run `powershell.exe -ExecutionPolicy Bypass -File installer/uninstall.ps1 -Purge`. The `-Purge` flag also removes the index in `%LOCALAPPDATA%\Filex`. Without `-Purge`, the index stays. Your own files are never moved.
 
 **First run:** start `Filex.exe`, then press `Ctrl+K` and choose *Add watched folder*. Or use the command line:
 
@@ -50,7 +48,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table says what
 | NTFS change journal reader | Works without admin: 28.5M records/s. Watcher turns changes into rows and ledger lines; 0 lost in a 4,000-file bench. |
 | Six-screen GPUI window | Works: Today, Timeline, Projects, Search/palette, Rescue, Inbox. Resizable sidebar (`gpui-panes`); one window, one process. |
 | Search and palette (`Ctrl+K`) | Works: FTS5 prefix, ranked by score then recency, keyset pages of 50, grouped files/projects/notes/actions, marked snippets, "why this is here" line on each result. |
-| Timeline | Works: virtualised days, sessions and events; keyset pages of 400; page cost 0.16–0.22 ms p95 in the latest clean gates. |
+| Timeline | Works: virtualised days, sessions and events; app keyset pages of 400; bench 200-event pages cost 0.16–0.22 ms p95 in the latest clean gates. |
 | Pause and Resume | Works: tray item, `Ctrl+Shift+P` / `Ctrl+Shift+R`, resume point (project, open files, one line), Resume screen. |
 | Undo | Works for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear `no copy` mark. |
 | Inbox | Works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once. |
@@ -74,14 +72,14 @@ Measured on one Windows 11 PC on 14–16 December 2026, release build. The full 
 
 | Measure | Result |
 |---|---|
-| Tests and gate | 121 tests pass. 19 release gate runs on 16 Dec pass 12 of 12 checks each; the latest three clean runs on the rank build pass all checks. |
-| Scan 100,000 files | 4.36–4.53 s cold (4.53, 4.36 and 4.38 s) / 0.96–0.97 s warm in the latest three clean gate runs; earlier clean runs 4.22–15.26 s cold. Three earlier gates on the rank build ran under outside load (about 60% CPU) and also passed all 12 checks. |
-| Search 100,000 files | 500 queries: p50 0.63–0.64 ms / p95 0.90–0.94 ms in the latest three clean gate runs; 0.58 / 0.75 ms standalone after the bounded walk. |
-| Timeline, 100,000 events | 0.159–0.218 ms p95 in the latest three clean gate runs; 200 rows per page, 0 duplicates. |
+| Tests and gate | 121 tests pass. 19 release gate runs on 16 Dec pass 12 of 12 checks each; the latest three clean runs on the rank build pass all checks. Earlier runs and the three outside-load runs are in `PERF.md`. |
+| Scan 100,000 files | 4.36–4.53 s cold (4.53, 4.36 and 4.38 s) / 0.96–0.97 s warm in the latest three clean gate runs. |
+| Search 100,000 files | 500 queries: p50 0.63–0.64 ms / p95 0.90–0.94 ms in the latest three clean gate runs. |
+| Timeline, 100,000 events | 0.159–0.218 ms p95 in the latest three clean gate runs; bench 200-event pages, 0 duplicates. The app uses 400-event pages. |
 | Watch | 0 lost, 0 deleted; 1.7 / 1.5 / 1.6 ms from a disk change to a ledger line in the latest three clean gate runs. |
 | Rank rescore, 100,000 files | 489.1–504.2 ms in the final three A/B pairs against 622.6–662.7 ms before (median 629.1 → 502.0 ms; seven pairs median 622.6 → 489.1 ms); 100,300 rows. |
 | `Filex.exe` on disk | 10.25 MB (10,752,512 bytes). |
-| 1M scan (20,000 projects) | 170.81 s cold / 32.26 s warm on the later run; best earlier run 74.1–75.4 s cold / 14.7–16.7 s warm. 1,000,000 added, 0 missing. |
+| 1M scan (20,000 projects) | 170.81 s cold / 32.26 s warm on the later run; 1,000,000 added, 0 missing. Earlier runs are in `PERF.md`. |
 | 1M search | 500 word queries p50 0.58 ms / p95 0.84 ms; 30-query set 30 of 30 sensible, p95 0.72 ms. Both meet the search budgets on the word set. |
 | 1M rank | 10.04 s in the earlier same-index A/B; 19.10 s first run (cold pages) and 11.70 s warm rerun. Not re-run after the 16 Dec rank follow-up. |
 | 1M app (earlier Today-cap build) | Cold start 400–427 ms, warm open 267–281 ms, working set 81–112 MB. These miss the budget rows in `bench/budgets.toml`. Today load is 55 ms; Today's Alive band is capped at 20 cards (cut memory from 746–763 MB). |
@@ -171,7 +169,7 @@ The code is feature-complete through W24. What remains for 1.0 is packaging, pro
 
 1. Build and sign `Filex.msi` from `installer/filex.wxs`; test install, upgrade and uninstall on a clean VM.
 2. Rebuild a 1M index on the current build and re-measure search, rank, the app and Timeline.
-3. Fix or record the three 1M app misses. Profile Today on 20,000 projects first (55 ms load on the earlier 1M build).
+3. Fix or record the three 1M app misses: cold start, warm open and memory. GPUI rebuilds the D3D11 device and window renderer on reopen; profile Today on a rebuilt 1M index before editing.
 4. Test 30 real queries; the current set is synthetic (30 of 30 pass).
 5. Run a second machine, low-RAM laptop, battery and idle-CPU check.
 6. Do the Narrator and text-scale pass.
