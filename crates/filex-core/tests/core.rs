@@ -158,6 +158,91 @@ fn rank_prefers_the_recent_and_the_pinned() {
 }
 
 #[test]
+fn rank_keeps_missing_file_rank_score_and_project_best() {
+    let (_dir, conn, _data) = setup();
+    let now = db::now();
+    let old = now - 60 * 86_400;
+    conn.execute(
+        "INSERT INTO projects(name, root, created_at) VALUES ('demo', '/x', ?1)",
+        params![old],
+    )
+    .unwrap();
+    let project = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO files(fid, path, size, mtime, first_seen, last_seen, project_id)
+         VALUES ('live', '/x/live.md', 10, 0, 0, ?1, ?2)",
+        params![now, project],
+    )
+    .unwrap();
+    let live = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO files(fid, path, size, mtime, first_seen, last_seen, project_id, missing)
+         VALUES ('gone', '/x/gone.md', 10, 0, 0, ?1, ?2, 1)",
+        params![old, project],
+    )
+    .unwrap();
+    let gone = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO events(ts, kind, source, project_id) VALUES (?1, 'write', 'test', ?2)",
+        params![old, project],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO rank(target_kind, target_id, score, updated_at)
+         VALUES ('file', ?1, 0.1, ?2)",
+        params![live, old],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO rank(target_kind, target_id, score, updated_at)
+         VALUES ('file', ?1, 0.9, ?2)",
+        params![gone, old],
+    )
+    .unwrap();
+
+    let written = rank::rescore(&conn, now).unwrap();
+    assert_eq!(written, 2, "one live file and one project row");
+
+    let live_score: f64 = conn
+        .query_row("SELECT score FROM files WHERE id = ?1", [live], |r| r.get(0))
+        .unwrap();
+    let live_rank: f64 = conn
+        .query_row(
+            "SELECT score FROM rank WHERE target_kind = 'file' AND target_id = ?1",
+            [live],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live_score, live_rank);
+    assert!(live_rank > 0.4 && live_rank < 0.6, "live recency score, got {live_rank}");
+
+    let gone_score: f64 = conn
+        .query_row("SELECT score FROM files WHERE id = ?1", [gone], |r| r.get(0))
+        .unwrap();
+    let gone_rank: f64 = conn
+        .query_row(
+            "SELECT score FROM rank WHERE target_kind = 'file' AND target_id = ?1",
+            [gone],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone_score, 0.9, "missing file keeps its old rank score copy");
+    assert_eq!(gone_rank, 0.9, "missing file rank row is not rewritten");
+
+    let project_score: f64 = conn
+        .query_row(
+            "SELECT score FROM rank WHERE target_kind = 'project' AND target_id = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        (project_score - 0.9).abs() < 1e-12,
+        "project best must use the stale missing-file score, got {project_score}"
+    );
+}
+
+#[test]
 fn checkpoint_keeps_one_copy_per_content() {
     let (dir, conn, data) = setup();
     let root = dir.path().join("work");

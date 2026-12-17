@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 04: rank is 20% faster, and the road to 1.0 — Filex</title>
+<meta name="description" content="How rank rescore got about 20% faster on 100,000 files, what the 1,000,000-file index measured, and the exact work queue for 1.0.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="index.html">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 04</p>
+    <h1>Rank is 20% faster, and the road to 1.0.</h1>
+    <p class="meta">16 December 2026 &middot; 9 minutes &middot; Bindles</p>
+
+    <p>The last passes made search meet its 20 / 50 ms budgets on a 1,000,000-file index (p50 0.58 / p95 0.84 ms), and cut rank rescore on 100,000 files by about 20%. Then we profiled rank again on 100,000 files and found one more place where the work repeated itself. This post records the change, the numbers, the limits, and what a different agent should do next for 1.0.</p>
+
+    <h2>Where the time went</h2>
+    <p>A full rank rescore rewrites a score for every live file and every project. On the 100,000-file gate index that is 100,300 rows. In a Python profile of the old code, before the change, the big pieces were:</p>
+    <ul>
+      <li>Read files and their events, grouped by file: about 157 ms.</li>
+      <li>Copy the new score back to <code>files.score</code> with one correlated <code>UPDATE</code>: about 191 ms.</li>
+      <li>Ask for the best file score of each project, one query per project: about 46 ms on 300 projects. A 1M corpus has 20,000 projects, so this query runs 20,000 times.</li>
+      <li>Read the last event for each project: about 8 ms.</li>
+      <li>The rest was the row loop, score math and the rank upserts.</li>
+    </ul>
+
+    <h2>Four changes in <code>rank.rs</code></h2>
+    <p><strong>1. The project best comes from the file loop.</strong> The loop already computes each live file's new score. It now keeps a map of the highest score for each project as it goes. The old per-project query is gone. Missing files keep their old rank rows, so one grouped query reads their stale best scores first and the map starts from those. The result is the same project score as before.</p>
+    <p><strong>2. The file scan runs in table order.</strong> The query that joins files to events groups by <code>f.id</code>. SQLite chose the small <code>files_missing_seen</code> index and then built a temporary B-tree for the grouping. Adding <code>NOT INDEXED</code> makes it scan the table in id order instead, which already matches the grouping and needs no temporary sort. In the Python profile the query dropped from 173.6 ms to 156.5 ms. The query plan now shows a table scan and no temporary B-tree.</p>
+    <p><strong>3. The score copy is updated in the same loop.</strong> Search orders by <code>files_ranked(missing, score DESC, last_seen DESC, id DESC)</code> and reads <code>f.score</code>, so each file row needs the new number. The old code ran a second pass with a correlated subquery. The loop now updates the row with the value it just computed through one cached statement. Missing files keep their old rank score through a single update over <code>WHERE missing = 1</code>. On a small side test over three pairs this saved about 5% over the bulk update.</p>
+    <p><strong>4. One cached upsert statement.</strong> The rank upsert used to look up a cached statement on every row. It is prepared once and reused for both file and project rows.</p>
+    <p>We also tried one change that did not stay. Reading search rows in batches of 128 instead of 256 lowered 500-query p50 on 100k from 0.79–0.80 ms to 0.70–0.71 ms. But it raised the sparse and zero edge queries from about 5.0 ms to 5.6–6.3 ms because a miss now takes more batches to reach the 2,048-row cap. The code stays at 256 rows.</p>
+
+    <h2>What it measured</h2>
+    <p>Old and new binaries ran back to back on fresh copies of the same 100k gate index. Each pair used the same corpus, with rank empty before the warm-up pass.</p>
+    <ul>
+      <li><strong>Final three pairs:</strong> old 662.7 / 622.6 / 629.1 ms (median 629.1); new 489.1 / 502.0 / 504.2 ms (median 502.0).</li>
+      <li><strong>All seven pairs:</strong> old 563.1–662.7 ms, median 622.6; new 447.6–504.3 ms, median 489.1. That is about 20–25% faster.</li>
+      <li><strong>Parity:</strong> 100,300 rows written in both. Same target keys and counts. The largest score difference was 1.1e-6, from a 3-second timestamp difference. Every non-missing <code>files.score</code> matched its <code>rank.score</code>, with 0 mismatches.</li>
+      <li><strong>Tests:</strong> 121 pass (107 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI), including a regression test for missing-file rank score and project best.</li>
+      <li><strong>Release gates:</strong> 19 gate runs on 16 Dec pass 12 checks each. The latest three clean runs on the rank build: scan 4.53 / 4.36 / 4.38 s cold and 0.97 / 0.96 / 0.97 s warm; search p50 0.63 / 0.64 / 0.63 ms and p95 0.94 / 0.92 / 0.90 ms; watch 0 lost, 1.7 / 1.5 / 1.6 ms to ledger; timeline p95 0.159 / 0.218 / 0.162 ms; binary 10.25 MB.</li>
+      <li><strong>Outside load:</strong> three earlier gates on this build overlapped another process using about 60% CPU. They also passed 12 of 12, with scan 9.13–28.82 s cold and search p50 1.52–12.20 ms. The log keeps both sets.</li>
+    </ul>
+    <p><code>Filex.exe</code> is 10,752,512 bytes (10.25 MB), slightly smaller than the 10.26 MB build before. No budget number changed.</p>
+
+    <h2>What was not measured</h2>
+    <p>The 1M index was removed after the earlier measurement. Rank was not re-run at 1M after this follow-up. The last 1M rank readings are still 10.04 s in the same-index A/B, 19.10 s on a first run with cold pages, and 11.70 s on a warm rerun. The 100k number is measured; the 1M number is not. The next measurement session should rebuild the index and run <code>filex-bench rank</code> again.</p>
+    <p>The three 1M app numbers also come from the earlier Today-cap build: cold start 400–427 ms, warm open 267–281 ms, and window working set 81–112 MB. The 100k budgets pass. The 1M app budgets still miss. Search at 1M meets the 20 / 50 ms budget on the 500-query word set (p50 0.58 / p95 0.84 ms) and the 30-query set (p95 0.72 ms). One edge phrase, <code>flint_cloud</code>, took 51.46 ms with 4,124 matches, just over 50 ms.</p>
+
+    <h2>Where 1.0 stands</h2>
+    <p>All six screens, the engine, the CLI, the watcher, snapshots, Wake, search, Rank and the error paths are built. What is left is mostly proof, packaging and a small set of measured misses. In order:</p>
+    <ol>
+      <li><strong>Build and sign the MSI, then test install, upgrade and uninstall on a clean VM.</strong> The WiX source and PowerShell scripts are in <code>installer/</code>. This PC has no WiX toolchain and no signing certificate.</li>
+      <li><strong>Rebuild a 1M index on the current build and measure search, rank, the app and Timeline.</strong> The corpus build takes about 10 minutes and the cold scan about 3 minutes. Delete the temp home after the run.</li>
+      <li><strong>Fix the 1M app misses or record them honestly.</strong> Cold start budget is 300 ms, warm open 40 / 100 ms, window memory 90 MB. Known costs: GPUI rebuilds the D3D11 device (93–97 ms) and the window renderer (46–59 ms) on reopen. Keeping the device would hold about 56 MB in the tray against a 40 MB budget. Today takes 55 ms at 1M because its cards query asks for the last event and rank score once per project (20,000 projects). Profile it on a 1M index before changing the query.</li>
+      <li><strong>Test 30 real queries.</strong> The current 30-query set is synthetic and passes 30 of 30. Collect real questions, score the first result, and tune only where it fails.</li>
+      <li><strong>Run on a second machine, a low-RAM laptop and on battery.</strong> Measure idle CPU, copy-time CPU, two-day memory and all budgets on both machines.</li>
+      <li><strong>Do the accessibility pass.</strong> Narrator, system text scale and contrast on all six screens and the keys sheet.</li>
+      <li><strong>Run the ten-person beta.</strong> Watch install with no help, fix the top five problems by pain, then tag and publish 1.0.</li>
+    </ol>
+    <p>The full queue, the rules that do not change, and a map of the files are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The latest measured truth is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>. Budgets live only in <a href="https://github.com/Bindles/filex/blob/main/bench/budgets.toml">bench/budgets.toml</a>, and a budget change needs a written reason in <code>PERF.md</code>.</p>
+
+    <h2>How to check it yourself</h2>
+    <pre><code>cargo test --workspace
+cargo build --release --workspace
+./target/release/filex-bench.exe gate
+./target/release/filex-bench.exe queries</code></pre>
+    <p>For the rank A/B, copy the 100k gate index to a temp folder, run <code>filex-bench rank --home &lt;copy&gt;</code> with the old and new build, and compare <code>rank</code> rows and <code>files.score</code>. The old binary is commit <code>cd46b52</code>; this change is the next commit. Keep the copy outside the repo and delete it when done.</p>
+
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>
