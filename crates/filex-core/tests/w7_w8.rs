@@ -34,6 +34,13 @@ fn insert_event(
         params![ts, kind, file_id, project_id, path, session_id],
     )
     .unwrap();
+    if let Some(project_id) = project_id {
+        conn.execute(
+            "UPDATE projects SET last_alive = MAX(COALESCE(last_alive, ?1), ?1) WHERE id = ?2",
+            params![ts, project_id],
+        )
+        .unwrap();
+    }
     conn.last_insert_rowid()
 }
 

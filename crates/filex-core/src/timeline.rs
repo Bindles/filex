@@ -63,6 +63,13 @@ const WALK_CAP: usize = 2048;
 /// a primary-key join sorts at most 8,192 rows. Larger sets use the walk, or
 /// the exact FTS5 query when the walk is not allowed (non-ASCII/underscore).
 const MATCH_LIMIT: usize = 8192;
+/// Match sets at least this large try a walk of `files_ranked` in page order
+/// and a hash lookup per row, instead of sorting every match by primary key.
+/// This is the medium set: dense enough that 50 hits are found in a few
+/// thousand ranked rows, and too large for a direct sort to be cheap.
+const MATCH_WALK_MIN: usize = 512;
+const MATCH_WALK_CAP: usize = 16_384;
+const MATCH_WALK_BATCH: i64 = 512;
 
 /// Shared order and keyset clause for the ranked paths. The `?` placeholders in
 /// `AFTER_ROW` bind score twice, last_seen twice and id once.
@@ -247,17 +254,82 @@ fn walk_ranked(
     Ok(None)
 }
 
+/// Walks `files_ranked` in page order and keeps the rows whose id is in the
+/// match set, until the limit or the end of the index. Returns None when
+/// `cap` ranked rows are read without reaching the limit, so the caller falls
+/// back to the id-set join. The worst case stays near the join's own cost.
+fn walk_match_ids(
+    conn: &Connection,
+    ids: &HashSet<i64>,
+    limit: i64,
+    after: Option<&SearchCursor>,
+    cap: usize,
+) -> Result<Option<Vec<(i64, f64, i64)>>> {
+    let mut order: Vec<(i64, f64, i64)> = Vec::with_capacity(limit as usize);
+    let mut cursor = after.cloned();
+    let mut scanned = 0usize;
+    while scanned < cap {
+        let sql = format!(
+            "SELECT f.id, f.score, f.last_seen
+             FROM files f INDEXED BY files_ranked
+             WHERE f.missing = 0 {after}
+             {order_by} LIMIT ?",
+            after = if cursor.is_some() { AFTER_ROW } else { "" },
+            order_by = RANK_ORDER,
+        );
+        let batch = (cap - scanned).min(MATCH_WALK_BATCH as usize) as i64;
+        let values = ranked_values(None, cursor.as_ref(), batch);
+        let rows: Vec<(i64, f64, i64)> = {
+            let mut stmt = conn.prepare(&sql)?;
+            let mapped = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let fetched = rows.len();
+        if fetched == 0 {
+            return Ok(Some(order));
+        }
+        for (id, score, last_seen) in rows {
+            scanned += 1;
+            if ids.contains(&id) {
+                order.push((id, score, last_seen));
+                if order.len() as i64 == limit {
+                    return Ok(Some(order));
+                }
+            }
+            cursor = Some(SearchCursor { score, last_seen, id });
+        }
+        if fetched < batch as usize {
+            // The ranked index ended inside this batch, so this page is complete.
+            return Ok(Some(order));
+        }
+    }
+    Ok(None)
+}
+
 /// Small and medium match sets: read up to MATCH_LIMIT + 1 match rowids from
 /// FTS5. If there are more, return None so the caller uses the bounded walk or
-/// the exact ranked FTS query. Otherwise join the match ids (a temporary id
-/// set) to their file rows by primary key and sort just those rows by rank,
-/// recency and id. Used for non-ASCII or underscore query tokens, and when the
-/// walk hits its cap.
+/// the exact ranked FTS query. A medium set walks `files_ranked` in page order
+/// when the expected number of rows is inside the cap. Otherwise (or when that
+/// walk hits its cap) the ids join to their file rows by primary key and sort
+/// just those rows by rank, recency and id. Used for non-ASCII or underscore
+/// query tokens, and when the plain ASCII walk hits its own cap.
 fn match_list_order(
     conn: &Connection,
     query: &str,
     limit: i64,
     after: Option<&SearchCursor>,
+) -> Result<Option<Vec<(i64, f64, i64)>>> {
+    match_list_order_with_cap(conn, query, limit, after, MATCH_WALK_CAP)
+}
+
+fn match_list_order_with_cap(
+    conn: &Connection,
+    query: &str,
+    limit: i64,
+    after: Option<&SearchCursor>,
+    walk_cap: usize,
 ) -> Result<Option<Vec<(i64, f64, i64)>>> {
     let ids: Vec<i64> = {
         let mut stmt =
@@ -270,6 +342,19 @@ fn match_list_order(
     }
     if ids.is_empty() {
         return Ok(Some(Vec::new()));
+    }
+    if ids.len() >= MATCH_WALK_MIN {
+        // Expected ranked rows to reach the limit: limit * files / matches.
+        // The largest file id is a cheap upper bound for the file count, so
+        // a sparse set declines the walk instead of wasting its cap.
+        let max_id: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM files", [], |r| r.get(0))?;
+        let expected = (limit as i128) * (max_id as i128) / (ids.len() as i128);
+        if expected <= (walk_cap as i128) * 4 / 5 {
+            let set: HashSet<i64> = ids.iter().copied().collect();
+            if let Some(order) = walk_match_ids(conn, &set, limit, after, walk_cap)? {
+                return Ok(Some(order));
+            }
+        }
     }
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS fx_match_ids(id INTEGER PRIMARY KEY);
@@ -671,4 +756,81 @@ pub fn counts(conn: &Connection) -> Result<(i64, i64, i64, i64)> {
     let sessions: i64 = conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
     let events: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
     Ok((files, projects, sessions, events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    /// `files` rows with descending scores; ids in `first_match..=last_match`
+    /// hold the phrase `foo_bar`, the rest do not.
+    fn ranked_fixture(files: i64, first_match: i64, last_match: i64) -> Connection {
+        let conn = db::open_memory().unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        for id in 1..=files {
+            let path = format!("C:/w/f{id}.md");
+            let body = if (first_match..=last_match).contains(&id) {
+                "foo_bar here"
+            } else {
+                "plain words"
+            };
+            conn.execute(
+                "INSERT INTO files(id, path, size, mtime, ext, first_seen, last_seen, missing, score)
+                 VALUES (?1, ?2, 0, 0, 'md', 100, ?3, 0, ?4)",
+                params![id, path, 1000 + id, 2000.0 - id as f64],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO files_fts(rowid, path, body) VALUES (?1, ?2, ?3)",
+                params![id, path, body],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_match_walk_stops_at_its_cap_and_finds_the_page_when_it_fits() {
+        let conn = ranked_fixture(200, 96, 195);
+        let ids: HashSet<i64> = (96..=195).collect();
+        // The top 95 rows do not match, so 100 ranked rows hold only 5 hits.
+        let stop = walk_match_ids(&conn, &ids, 20, None, 100).unwrap();
+        assert!(stop.is_none(), "the walk must stop at its cap");
+        // A cap past the last needed hit returns the page in rank order.
+        let done = walk_match_ids(&conn, &ids, 20, None, 200).unwrap().unwrap();
+        let got: Vec<i64> = done.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(got, (96..116).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_medium_match_list_walks_or_falls_back_with_the_same_order() {
+        let conn = ranked_fixture(200, 96, 195);
+        let query = "\"foo_bar\"*";
+        // Expected rows for 20 hits: 20 * 200 / 100 = 40, under 80% of 100,
+        // so the walk runs, sees only 5 hits in its 100 rows, and hands the
+        // page to the id-set join. Both paths must return the same order.
+        let got = match_list_order_with_cap(&conn, query, 20, None, 100)
+            .unwrap()
+            .unwrap();
+        let ids: Vec<i64> = got.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, (96..116).collect::<Vec<_>>());
+        let cursor = SearchCursor {
+            score: got[19].1,
+            last_seen: got[19].2,
+            id: got[19].0,
+        };
+        let second = match_list_order_with_cap(&conn, query, 20, Some(&cursor), 100)
+            .unwrap()
+            .unwrap();
+        let ids2: Vec<i64> = second.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids2, (116..136).collect::<Vec<_>>());
+        // A cap that covers the whole index keeps the walk: same first page.
+        let walked = match_list_order_with_cap(&conn, query, 20, None, 300)
+            .unwrap()
+            .unwrap();
+        let ids3: Vec<i64> = walked.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids3, ids);
+    }
 }

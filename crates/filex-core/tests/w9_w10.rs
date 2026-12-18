@@ -38,6 +38,15 @@ fn insert_event(
         params![ts, kind, source, file_id, project_id, path],
     )
     .unwrap();
+    // The app updates projects.last_alive when it writes an event with a
+    // project id; a direct test insert has to do the same.
+    if let Some(project_id) = project_id {
+        conn.execute(
+            "UPDATE projects SET last_alive = MAX(COALESCE(last_alive, ?1), ?1) WHERE id = ?2",
+            params![ts, project_id],
+        )
+        .unwrap();
+    }
 }
 
 #[test]

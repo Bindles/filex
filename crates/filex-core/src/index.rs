@@ -193,7 +193,9 @@ pub(crate) fn add_event(
     } else {
         None
     };
-    add_event_with(conn, ts, kind, source, file_id, project_id, path, from_path, writer)
+    add_event_with(conn, ts, kind, source, file_id, project_id, path, from_path, writer)?;
+    db::touch_project(conn, project_id, ts)?;
+    Ok(())
 }
 
 /// Writes an event with the writer already decided. The scan uses the content
@@ -518,6 +520,9 @@ where
         missing: 0,
     };
     let mut seen: HashSet<String> = HashSet::new();
+    // Projects with a new event in this scan; their cached last-alive moves to
+    // this scan's ts once, not once per file.
+    let mut touched_projects: HashSet<i64> = HashSet::new();
 
     // Project lookup: one map from root (lower case, no trailing slash) to id.
     // Testing every project against every file is quadratic: 20,000 projects ×
@@ -738,6 +743,9 @@ where
                 add_event_with(
                     &tx, ts, "write", "scan", Some(id), project_id, &item.path, None, writer,
                 )?;
+                if let Some(pid) = project_id {
+                    touched_projects.insert(pid);
+                }
                 report.changed += 1;
                 continue;
             }
@@ -781,6 +789,9 @@ where
                     Some(&old_path),
                     writer,
                 )?;
+                if let Some(pid) = project_id {
+                    touched_projects.insert(pid);
+                }
                 report.moved += 1;
                 continue;
             }
@@ -804,7 +815,20 @@ where
             add_event_with(
                 &tx, ts, "write", "scan", Some(id), project_id, &item.path, None, writer,
             )?;
+            if let Some(pid) = project_id {
+                touched_projects.insert(pid);
+            }
             report.added += 1;
+        }
+    }
+
+    if !touched_projects.is_empty() {
+        let mut touch = tx.prepare_cached(
+            "UPDATE projects SET last_alive = ?1
+             WHERE id = ?2 AND (last_alive IS NULL OR last_alive < ?1)",
+        )?;
+        for project_id in touched_projects {
+            touch.execute(params![ts, project_id])?;
         }
     }
 

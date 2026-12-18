@@ -210,12 +210,12 @@ fn sort_cards(cards: &mut [ProjectCard]) {
 pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name, p.root, p.marker,
-                COALESCE((SELECT MAX(e.ts) FROM events e WHERE e.project_id = p.id), p.created_at),
+                COALESCE(p.last_alive, p.created_at),
                 (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.missing = 0),
                 (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
-                COALESCE((SELECT r.score FROM rank r
-                          WHERE r.target_kind = 'project' AND r.target_id = p.id), 0)
-         FROM projects p",
+                COALESCE(r.score, 0)
+         FROM projects p
+         LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(ProjectCard {
@@ -238,7 +238,7 @@ pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
 /// `alive_limit` more whose latest event is at or after `alive_cutoff`, and
 /// how many alive projects do not fit in the band. File and session counts
 /// are read only for the cards shown, so hidden projects do not read them.
-/// The project list still reads each project's last-alive and score.
+/// The project list reads the cached last-alive and one rank join.
 pub fn today_cards(
     conn: &Connection,
     continue_limit: usize,
@@ -247,10 +247,10 @@ pub fn today_cards(
 ) -> Result<(Vec<ProjectCard>, Vec<ProjectCard>, usize)> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name, p.root, p.marker,
-                COALESCE((SELECT MAX(e.ts) FROM events e WHERE e.project_id = p.id), p.created_at),
-                COALESCE((SELECT r.score FROM rank r
-                          WHERE r.target_kind = 'project' AND r.target_id = p.id), 0)
-         FROM projects p",
+                COALESCE(p.last_alive, p.created_at),
+                COALESCE(r.score, 0)
+         FROM projects p
+         LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id",
     )?;
     let mut cards: Vec<ProjectCard> = stmt
         .query_map([], |row| {

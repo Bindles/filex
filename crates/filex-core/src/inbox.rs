@@ -42,6 +42,7 @@ pub fn capture(
          VALUES (?1, 'note', 'user', ?2, ?3)",
         params![ts, project_id, path.to_string_lossy()],
     )?;
+    crate::db::touch_project(conn, project_id, ts)?;
 
     // The note file is a row of the index, so search finds it at once and the
     // search row stays keyed by the file id like every other row.

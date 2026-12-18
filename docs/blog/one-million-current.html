@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 05: the 1M index, re-measured, and two fixes — Filex</title>
+<meta name="description" content="The 1,000,000-file index rebuilt on the current build: search, rank, Timeline and app numbers, plus two fixes for Today load and a slow search edge phrase.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/one-million-current.html">
+<meta property="og:title" content="Build log 05: the 1M index, re-measured, and two fixes">
+<meta property="og:description" content="The 1,000,000-file index rebuilt on the current build: search, rank, Timeline and app numbers, plus a Today cache and a search edge-walk fix.">
+<meta property="og:type" content="article">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 05</p>
+    <h1>The 1M index, re-measured, and two fixes.</h1>
+    <p class="meta">18 December 2026 &middot; 8 minutes &middot; Bindles</p>
+
+    <p>Build log 04 left one clear gap: the 1,000,000-file index was from an earlier build. Rank had not been re-run at 1M, Timeline had never been measured at 1M, and the app numbers came from the build before the search and rank fixes. This pass rebuilds the corpus and the index, measures every part again, and fixes the two worst spots it found: Today load at 22 ms (was 55 ms) and a slow underscore search phrase at 37.2&ndash;37.6 ms (was 51.46 ms). Two other ideas were measured and dropped. No budget value changed.</p>
+
+    <p class="note"><strong>At a glance:</strong> on the rebuilt 1M index, search is p50 0.59&ndash;0.60 ms / p95 0.70&ndash;0.71 ms (500 word queries), the 30-query set passes 30 of 30 (p95 0.83 ms), rank takes 4.27 s (was 10.04 s in the 16 Dec A/B), Timeline pages at p95 1.671 ms with 0 duplicates, and scan takes 87.67 s cold / 15.21 s warm. App cold start is now 199&ndash;218 ms and meets the 300 ms budget. Warm open (183&ndash;185 ms against 100 / 40 ms) and window memory (79.9&ndash;101.6 MB against 90 MB) still miss. All 125 tests pass and three clean gate runs pass 12 of 12 checks.</p>
+
+    <p class="note"><strong>On this page:</strong> <a href="#today">Fix 1: Today load</a> &middot; <a href="#edge">Fix 2: the edge phrase</a> &middot; <a href="#dropped">Two ideas we dropped</a> &middot; <a href="#measured">What it measured</a> &middot; <a href="#not-measured">What was not measured</a> &middot; <a href="#road-to-1-0">Where 1.0 stands</a> &middot; <a href="#check-it-yourself">How to check it yourself</a></p>
+
+    <h2 id="today">Fix 1: Today load reads a cached last-event time</h2>
+    <p>Today and Projects ask for every project, its last event time and its rank score. On 20,000 projects the old query asked for <code>MAX(events.ts)</code> and the rank score once per project. That took 53.8&ndash;57.9 ms on the 1M index, and the app spent 53&ndash;55 ms loading Today before it could draw the screen.</p>
+    <p>The fix adds one column, <code>projects.last_alive</code>, and fills it once when an old database opens. The event writers move it forward when they add a row: a scan batch at the end of the scan, <code>add_event</code>, the inbox, and the foreground watcher. Snapshots and undo carry the column. Today and Projects now read <code>COALESCE(p.last_alive, p.created_at)</code> and one left join to rank. On the 1M index the query fell to 27.2&ndash;30.1 ms, and the app's Today load fell to 22 ms cold and warm (about 1 ms to read the cached rows and about 21 ms to draw and lay out 54 lines). A check against <code>MAX(events.ts)</code> found 0 mismatches.</p>
+
+    <h2 id="edge">Fix 2: medium search match sets walk the ranked index</h2>
+    <p>Most search queries finish quickly because they have few matches. A query that matches a few thousand files used to load match ids into a temporary table, then sort by joining on the primary key. The underscore phrase <code>flint_cloud</code> has 4,124 matches at 1M and took 51.46 ms against the 50 ms search p95 budget.</p>
+    <p>Now, when a match set has 512 or more ids, search walks <code>files_ranked</code> in page order and checks a hash set of the match ids. It stops after 50 hits or when it has read its expected row count (<code>limit &times; max file id / matches</code>), with a 16,384-row cap and batches of 512. If the cap is reached or the match set is sparse, search falls back to the old temp id-set join. New unit tests check that the fast path and the fallback return the same order, and that the cap falls back correctly. On the clean 1M runs <code>flint_cloud</code> fell to 37.16&ndash;37.58 ms.</p>
+
+    <h2 id="dropped">Two ideas we dropped</h2>
+    <p><strong>A trigger for <code>last_alive</code>.</strong> A database trigger on <code>events</code> would keep the column current with less code in the writers. We tried it. An A/B on the 100k gate index showed cold scan at 3.83&ndash;4.03 s without the trigger and 7.33&ndash;7.34 s with it, a rise of over 80% that breaks the 10% rule. The trigger was removed. The writers update the column once per batch or event.</p>
+    <p><strong>A 16 MB <code>mmap_size</code> cap.</strong> SQLite's default cache mapping is 128 MB. Lowering it was a guess at the 1M window memory miss. Window working set stayed at 76.3&ndash;99.9 MB, in the same band as before, so the setting went back to 128 MB.</p>
+
+    <h2 id="measured">What it measured</h2>
+    <p>Measurements ran on one Windows 11 PC on 18 December 2026. The 1M corpus is 1,000,000 files across 20,000 projects, rebuilt from the generator; the index is 1,725,960,192 bytes. The machine was under changing outside load, so clean and loaded runs are listed apart.</p>
+    <ul>
+      <li><strong>100k release gate, three clean runs:</strong> 12 of 12 checks pass each. Scan 3.85 / 3.77 / 3.78 s cold and 0.87 / 1.04 / 0.92 s warm; search p50 0.57&ndash;0.58 ms / p95 0.73&ndash;0.79 ms; watch 0 lost, 0 deleted, 1.2&ndash;1.3 ms to ledger; timeline p95 0.184&ndash;0.194 ms; binary 10.26 MB. Loaded gate runs also passed 12 of 12 with slower numbers and are in <code>PERF.md</code>.</li>
+      <li><strong>1M rebuild:</strong> corpus make 295.6 s; scan 87.67 s cold / 15.21 s warm, 1,000,000 added, 0 missing. The same corpus before this pass scanned in 78.18 / 16.33 s.</li>
+      <li><strong>1M search:</strong> 500 queries p50 0.59&ndash;0.60 ms / p95 0.70&ndash;0.71 ms, p99 0.77&ndash;0.81 ms, max 0.95&ndash;1.03 ms, 50.0 hits average; 30-query set 30 of 30 sensible, p95 0.83 ms. Edge queries: sparse 4.19&ndash;4.43 ms, medium 5.81&ndash;5.93 ms, zero-hit 4.29&ndash;4.41 ms, <code>flint_cloud</code> 37.16&ndash;37.58 ms (one run under outside load 68.51 ms), non-ASCII zero 0.13 ms, dense non-ASCII 18.49&ndash;18.73 ms.</li>
+      <li><strong>1M rank:</strong> 4,272.9 ms for 1,020,000 rows (three runs: 4,272.9 / 4,323.8 / 4,456.6 ms). The 16 Dec A/B was 10,040.3 ms and a warm rerun 11,696.7 ms.</li>
+      <li><strong>1M Timeline:</strong> 200 pages of 200 rows (40,000 rows) over 1,000,000 events, 0 duplicates, p50 0.949 ms / p95 1.671 ms / max 1.987 ms. This used a copy of the scan index, so the events share one timestamp and have no sessions; the app uses 400-row pages.</li>
+      <li><strong>1M app probes, three runs on a copy of the index:</strong> cold first frame 199&ndash;218 ms (meets 300 ms); warm open 183&ndash;185 ms (GPU attach 111 ms, rows 35 ms, Today 22 ms); window working set 79.9&ndash;101.6 MB (3 of 6 readings over 90 MB); Today load 22 ms cold and warm (was 53 / 50 ms). The 100k control from 16 Dec is 62.5&ndash;69.5 MB.</li>
+      <li><strong>Tests and binary:</strong> 125 tests pass (111 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI). <code>Filex.exe</code> is 10,758,656 bytes (10.26 MB).</li>
+    </ul>
+
+    <h2 id="not-measured">What was not measured</h2>
+    <p>The old-schema migration has a small unit test only; it was not timed on a 1M database. Timeline pages were measured on scan events, not on a real mix of sessions and days, and scroll frames with a person scrolling are not measured. The 1M Timeline and app numbers come from one machine. The 30-query set is still synthetic, not real user questions. A real full-disk snapshot, a network share for the fallback watcher, the MFT fast path without Administrator, and the MSI install on a clean VM remain open.</p>
+
+    <h2 id="road-to-1-0">Where 1.0 stands</h2>
+    <p>All six screens, the engine, the CLI, the watcher, snapshots, Wake, search, Rank and the error paths are built. The 1M index is now measured on the current build. What is left is mostly proof, packaging and two measured app misses. In order:</p>
+    <ol>
+      <li><strong>Build and sign the MSI, then test install, upgrade and uninstall on a clean VM.</strong> The WiX source and PowerShell scripts are in <code>installer/</code>. This PC has no WiX toolchain and no signing certificate.</li>
+      <li><strong>Fix or record the two remaining 1M app misses.</strong> Warm open is 183&ndash;185 ms against a 100 ms last-screen and 40 ms first-frame budget, because GPUI rebuilds the D3D11 device (about 111 ms) and the window renderer on reopen. Keeping the GPU session would hold about 56 MB in the tray against its 40 MB budget. Window memory is 79.9&ndash;101.6 MB against 90 MB. Budgets are in <a href="https://github.com/Bindles/filex/blob/main/bench/budgets.toml">bench/budgets.toml</a>.</li>
+      <li><strong>Test 30 real queries.</strong> The current 30-query set passes 30 of 30.</li>
+      <li><strong>Run on a second machine, a low-RAM laptop and on battery.</strong> Measure idle CPU, copy-time CPU, two-day memory and all budgets on both machines.</li>
+      <li><strong>Do the accessibility pass.</strong> Narrator, system text scale and contrast on all six screens and the keys sheet.</li>
+      <li><strong>Run the ten-person beta.</strong> Watch install with no help, fix the top five problems by pain, then tag and publish 1.0.</li>
+    </ol>
+    <p>The full queue, the rules that do not change, and a map of the files are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md#10-10-work-queue-and-handoff--16-december-2026">ROADMAP.md section 10</a>. The latest measured truth is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>. Budgets live only in <a href="https://github.com/Bindles/filex/blob/main/bench/budgets.toml">bench/budgets.toml</a>, and a budget change needs a written reason in <code>PERF.md</code>.</p>
+
+    <h2 id="check-it-yourself">How to check it yourself</h2>
+    <pre><code>cargo test --workspace
+cargo build --release --workspace
+./target/release/filex-bench.exe gate
+./target/release/filex-bench.exe make --files 1000000 --projects 20000 --home &lt;dir&gt;
+./target/release/filex-bench.exe scan --home &lt;dir&gt;
+./target/release/filex-bench.exe rank --home &lt;dir&gt;
+./target/release/filex-bench.exe queries --home &lt;dir&gt;</code></pre>
+    <p>Keep the 1M home outside the repo and delete it when done; it is about 2&ndash;3 GB. The gate index is 100,000 files; a full 1M pass takes about 5 minutes to make and about 90 seconds to scan cold on this PC.</p>
+
+    <p>More build logs: <a href="speed-and-1-0.html">&larr; Build log 04: rank is 20% faster, and the road to 1.0</a> &middot; <a href="index.html">All build logs</a></p>
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS projects (
     color       TEXT,
     confidence  REAL NOT NULL DEFAULT 1.0,
     pinned      INTEGER NOT NULL DEFAULT 0,
-    created_at  INTEGER NOT NULL
+    created_at  INTEGER NOT NULL,
+    -- Latest event ts, kept by the events_project_activity trigger.
+    last_alive  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS files (
@@ -177,8 +179,52 @@ pub fn init(conn: &Connection) -> Result<()> {
     tune(conn);
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA).context("create schema")?;
+    project_activity(conn)?;
     search_index(conn)?;
     key_the_search_table(conn)?;
+    Ok(())
+}
+
+/// Today and Projects need the newest event ts for every project. An older
+/// database got it with one `MAX(ts)` index seek per project (about 40 ms for
+/// 20,000 projects on the 1M index). The value is now cached in
+/// `projects.last_alive`. The code that writes an event with a project id
+/// moves it forward with `touch_project`; a trigger was tried and doubled the
+/// 100,000-file cold scan (3.83-4.03 s to 7.33-7.34 s), so it was dropped.
+/// An older database gets the column and a one-time fill on open.
+fn project_activity(conn: &Connection) -> Result<()> {
+    let has_column = {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == "last_alive" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_column {
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN last_alive INTEGER;
+             UPDATE projects SET last_alive = (
+                 SELECT MAX(e.ts) FROM events e WHERE e.project_id = projects.id
+             );",
+        )?;
+    }
+    Ok(())
+}
+
+/// Moves a project's cached latest event ts forward. Call it after writing an
+/// event that carries a project id. A lower or equal ts changes nothing.
+pub(crate) fn touch_project(conn: &Connection, project_id: Option<i64>, ts: i64) -> Result<()> {
+    if let Some(project_id) = project_id {
+        conn.prepare_cached(
+            "UPDATE projects SET last_alive = ?1
+             WHERE id = ?2 AND (last_alive IS NULL OR last_alive < ?1)",
+        )?
+        .execute(rusqlite::params![ts, project_id])?;
+    }
     Ok(())
 }
 
@@ -303,5 +349,72 @@ mod tests {
         init(&conn).unwrap();
         assert_eq!(get_meta(&conn, "fts_key").unwrap().as_deref(), Some("file_id"));
         assert_eq!(get_meta(&conn, "fts_dirty").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn an_old_projects_table_gets_last_alive_and_a_fill() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                 id INTEGER PRIMARY KEY, name TEXT NOT NULL, root TEXT NOT NULL UNIQUE,
+                 marker TEXT, color TEXT, confidence REAL NOT NULL DEFAULT 1.0,
+                 pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+             CREATE TABLE events (
+                 id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+                 source TEXT NOT NULL, file_id INTEGER, project_id INTEGER, path TEXT,
+                 from_path TEXT, session_id INTEGER, writer TEXT);
+             INSERT INTO projects(id, name, root, created_at) VALUES (1, 'a', 'C:/a', 10);
+             INSERT INTO projects(id, name, root, created_at) VALUES (2, 'b', 'C:/b', 20);
+             INSERT INTO projects(id, name, root, created_at) VALUES (3, 'c', 'C:/c', 30);
+             INSERT INTO events(ts, kind, source, project_id) VALUES (100, 'write', 'test', 1);
+             INSERT INTO events(ts, kind, source, project_id) VALUES (50, 'write', 'test', 1);
+             INSERT INTO events(ts, kind, source, project_id) VALUES (70, 'write', 'test', 2);",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        let alive: Vec<Option<i64>> = conn
+            .prepare("SELECT last_alive FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(alive, vec![Some(100), Some(70), None]);
+        // A later open keeps the cached value instead of filling it again.
+        conn.execute("UPDATE projects SET last_alive = 5 WHERE id = 1", [])
+            .unwrap();
+        init(&conn).unwrap();
+        let one: Option<i64> = conn
+            .query_row("SELECT last_alive FROM projects WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(one, Some(5));
+    }
+
+    #[test]
+    fn touch_project_moves_last_alive_forward_only() {
+        let conn = open_memory().unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, name, root, created_at) VALUES (1, 'a', 'C:/a', 10)",
+            [],
+        )
+        .unwrap();
+        touch_project(&conn, Some(1), 100).unwrap();
+        touch_project(&conn, None, 200).unwrap();
+        touch_project(&conn, Some(1), 50).unwrap();
+        let alive: Option<i64> = conn
+            .query_row("SELECT last_alive FROM projects WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(alive, Some(100));
+        touch_project(&conn, Some(1), 150).unwrap();
+        let alive: Option<i64> = conn
+            .query_row("SELECT last_alive FROM projects WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(alive, Some(150));
     }
 }

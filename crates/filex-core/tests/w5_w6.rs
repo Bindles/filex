@@ -423,8 +423,8 @@ fn match_list_pages_keep_rank_order_without_gaps() {
 fn a_medium_match_list_sorts_through_the_temp_id_set() {
     let (_dir, conn, _data) = setup();
     conn.execute_batch("BEGIN").unwrap();
-    // 2,000 matches is below MATCH_LIMIT, so the match-list path reads every
-    // match id into a temp table and sorts the matches by primary-key join.
+    // 2,000 matches is below MATCH_LIMIT and dense enough for the ranked
+    // membership walk, which returns the page in the same order as the oracle.
     for n in 0..2000i64 {
         let path = format!("C:/work/f{n}.md");
         insert_doc(&conn, n + 1, &path, n as f64, 100, "café flint_cloud");

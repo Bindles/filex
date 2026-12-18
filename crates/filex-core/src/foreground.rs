@@ -305,6 +305,7 @@ pub fn record(
          VALUES (?1, 'open', 'foreground', ?2, ?3, ?4, ?5)",
         params![ts, file_id, project_id, path, process],
     )?;
+    db::touch_project(conn, project_id, ts)?;
     db::set_meta(conn, "foreground.last", &format!("{ts}|{process}|{file_id}"))?;
     Ok(Some((file_id, path)))
 }
