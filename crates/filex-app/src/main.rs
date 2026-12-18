@@ -23,12 +23,12 @@ use filex_core::{
     sessions, timeline, today, undo, wake, watch,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, GraphicalEnvironment, Keystroke,
-    QuitMode, SharedString, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    WindowingRequest, div, prelude::*, px, rgb, rgba, size, uniform_list,
+    div, prelude::*, px, rgb, rgba, size, uniform_list, AnyElement, App, Bounds, Context, Entity,
+    FontWeight, GraphicalEnvironment, Keystroke, QuitMode, SharedString, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, WindowingRequest,
 };
-use gpui_platform::application;
 use gpui_panes::{Pane, MOTION_MS};
+use gpui_platform::application;
 use rusqlite::Connection;
 use std::sync::OnceLock;
 
@@ -501,18 +501,13 @@ fn welcome_shown(roots_empty: bool, total: i64, db_error: Option<&SharedString>)
     roots_empty && total == 0 && db_error.is_none()
 }
 
-/// One read, before the first frame. LIMIT keeps the view small and the start flat.
-/// It uses `db::open`, so the startup loader thread is the only opener that
-/// migrates the schema before the worker threads start. Any error goes back as
-/// one plain line, so the window can show it instead of a fake empty state.
-fn load() -> Result<(Vec<Row>, i64, Vec<SharedString>), String> {
-    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
-    let total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM files WHERE missing = 0", [], |r| {
-            r.get(0)
-        })
-        .map_err(|error| one_line_error(&error.to_string()))?;
-    let roots: Vec<SharedString> = filex_core::index::roots(&conn)
+/// One row read over an open connection. LIMIT keeps the view small and the
+/// start flat. The total comes from the cached live count in `meta`. Any
+/// error goes back as one plain line, so the window can show it instead of a
+/// fake empty state.
+fn read_load(conn: &Connection) -> Result<(Vec<Row>, i64, Vec<SharedString>), String> {
+    let total: i64 = db::live_count(conn).map_err(|error| index_error(&error))?;
+    let roots: Vec<SharedString> = filex_core::index::roots(conn)
         .map_err(|error| index_error(&error))?
         .into_iter()
         .map(|root| SharedString::from(root.to_string_lossy().to_string()))
@@ -545,6 +540,12 @@ fn load() -> Result<(Vec<Row>, i64, Vec<SharedString>), String> {
         });
     }
     Ok((rows, total, roots))
+}
+
+/// One row read on its own connection (a screen refresh).
+fn load() -> Result<(Vec<Row>, i64, Vec<SharedString>), String> {
+    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
+    read_load(&conn)
 }
 
 fn hit_row(hit: timeline::Hit) -> FileRowUI {
@@ -592,10 +593,10 @@ fn wake_card_ui(card: wake::Card) -> WakeCardUI {
     }
 }
 
-/// One read for the Today screen: three bands and the Wake strip.
-fn load_today_snapshot() -> Result<TodayUI, String> {
-    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
-    let snap = today::snapshot(&conn, db::now()).map_err(|error| index_error(&error))?;
+/// One read for the Today screen over an open connection: three bands and
+/// the Wake strip.
+fn read_today_snapshot(conn: &Connection) -> Result<TodayUI, String> {
+    let snap = today::snapshot(conn, db::now()).map_err(|error| index_error(&error))?;
     Ok(TodayUI {
         continue_cards: snap.continue_cards.into_iter().map(card_ui).collect(),
         alive: snap.alive.into_iter().map(card_ui).collect(),
@@ -625,6 +626,51 @@ fn load_today_snapshot() -> Result<TodayUI, String> {
             })
             .collect(),
     })
+}
+
+/// One read for the Today screen on its own connection (a refresh).
+fn load_today_snapshot() -> Result<TodayUI, String> {
+    let conn = db::open(&db_path()).map_err(|error| index_error(&error))?;
+    read_today_snapshot(&conn)
+}
+
+/// What the first frame needs from the index: the row list, the live total,
+/// the roots and, for Today, its snapshot.
+struct FirstData {
+    loaded: Result<(Vec<Row>, i64, Vec<SharedString>), String>,
+    today: Option<Result<TodayUI, String>>,
+}
+
+/// Opens the index once and reads the startup data. On a cold start this runs
+/// on the loader thread while the platform starts; on a warm open the worker
+/// runs it while the GPU session attaches. `load_ms` covers open, schema check
+/// and the row read, as before.
+fn load_first(want_today: bool) -> FirstData {
+    let t = Instant::now();
+    let conn = match db::open(&db_path()) {
+        Ok(conn) => conn,
+        Err(error) => {
+            let message = index_error(&error);
+            println!("load_ms={}", t.elapsed().as_millis());
+            mark("load_worker", t);
+            return FirstData {
+                loaded: Err(message.clone()),
+                today: want_today.then(|| Err(message)),
+            };
+        }
+    };
+    let loaded = read_load(&conn);
+    println!("load_ms={}", t.elapsed().as_millis());
+    mark("load_worker", t);
+    let today = if want_today {
+        let t = Instant::now();
+        let today = read_today_snapshot(&conn);
+        mark("today_read", t);
+        Some(today)
+    } else {
+        None
+    };
+    FirstData { loaded, today }
 }
 
 /// One read for the Rescue screen: the Wake review and the rescue report.
@@ -908,22 +954,20 @@ impl Filex {
         };
         self.pane_anim = Some((self.pane_shown, target, Instant::now()));
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let done = match this.update(cx, |this, cx| {
-                    let done = this.tick_sidebar_anim();
-                    cx.notify();
-                    done
-                }) {
-                    Ok(done) => done,
-                    Err(_) => true,
-                };
-                if done {
-                    break;
-                }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let done = match this.update(cx, |this, cx| {
+                let done = this.tick_sidebar_anim();
+                cx.notify();
+                done
+            }) {
+                Ok(done) => done,
+                Err(_) => true,
+            };
+            if done {
+                break;
             }
         })
         .detach();
@@ -958,7 +1002,8 @@ impl Filex {
                     if confidence.contains_key(&id) {
                         continue;
                     }
-                    if let Ok(value) = stmt.query_row(rusqlite::params![id], |r| r.get::<_, f64>(0)) {
+                    if let Ok(value) = stmt.query_row(rusqlite::params![id], |r| r.get::<_, f64>(0))
+                    {
                         confidence.insert(id, value);
                     }
                 }
@@ -1145,7 +1190,8 @@ impl Filex {
             }
             self.scroll_last_frame = Some(now);
             self.scroll_frames += 1;
-            if now.duration_since(started) >= Duration::from_millis(500) && self.scroll_frames >= 10 {
+            if now.duration_since(started) >= Duration::from_millis(500) && self.scroll_frames >= 10
+            {
                 self.flush_scroll_stats(now.duration_since(started).as_secs_f32());
             }
         } else if self.scroll_frames > 0 {
@@ -1227,7 +1273,11 @@ impl Filex {
                             }
                         })
                         .collect(),
-                    files: view.files.into_iter().map(|f| SharedString::from(f.path)).collect(),
+                    files: view
+                        .files
+                        .into_iter()
+                        .map(|f| SharedString::from(f.path))
+                        .collect(),
                     notes: view.notes.into_iter().map(SharedString::from).collect(),
                     majority_writer: view.majority_writer.map(|group| {
                         SharedString::from(format!(
@@ -1287,7 +1337,9 @@ impl Filex {
             self.load_inbox_notes();
         }
         self.refresh_watcher();
-        self.inbox_overlay = Some(InboxState { input: String::new() });
+        self.inbox_overlay = Some(InboxState {
+            input: String::new(),
+        });
         cx.notify();
     }
 
@@ -1351,10 +1403,7 @@ impl Filex {
     }
 
     fn refresh_palette(&mut self, cx: &mut Context<Self>) {
-        let Some((text, add_root)) = self
-            .palette
-            .as_ref()
-            .map(|p| (p.input.clone(), p.add_root))
+        let Some((text, add_root)) = self.palette.as_ref().map(|p| (p.input.clone(), p.add_root))
         else {
             return;
         };
@@ -1363,12 +1412,13 @@ impl Filex {
             return;
         }
         let started = Instant::now();
-        let result =
-            self.with_conn(|conn| -> anyhow::Result<(timeline::SearchPage, palette::Groups)> {
+        let result = self.with_conn(
+            |conn| -> anyhow::Result<(timeline::SearchPage, palette::Groups)> {
                 let page = timeline::search_page(conn, &text, 50, None)?;
                 let groups = palette::query(conn, &text, 8)?;
                 Ok((page, groups))
-            });
+            },
+        );
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         println!("palette_query_ms={elapsed:.1}");
         let Some(p) = self.palette.as_mut() else {
@@ -1525,10 +1575,8 @@ impl Filex {
                 self.palette = None;
                 match self.with_conn(|conn| collections::list(conn)) {
                     Some(Ok(list)) => {
-                        self.collections_rows = list
-                            .into_iter()
-                            .map(|c| (c.name, c.query))
-                            .collect();
+                        self.collections_rows =
+                            list.into_iter().map(|c| (c.name, c.query)).collect();
                         self.collections_error = None;
                     }
                     Some(Err(err)) => {
@@ -1759,11 +1807,7 @@ impl Filex {
         let shift = ks.modifiers.shift;
         let alt = ks.modifiers.alt;
 
-        if self.keys_open
-            || self.about_open
-            || self.collections_open
-            || self.duplicates_open
-        {
+        if self.keys_open || self.about_open || self.collections_open || self.duplicates_open {
             if key == "escape" || key == "?" || ks.key_char.as_deref() == Some("?") {
                 self.keys_open = false;
                 self.about_open = false;
@@ -1953,7 +1997,9 @@ impl Filex {
             let selected = ix == p.selected;
             let body = match item {
                 Item::File(fi) => {
-                    let Some(file) = p.files.get(*fi) else { continue };
+                    let Some(file) = p.files.get(*fi) else {
+                        continue;
+                    };
                     let dot = div().size_2().rounded_full().bg(rgb(file.accent));
                     let lines = div()
                         .flex()
@@ -1979,8 +2025,18 @@ impl Filex {
                         .flex_col()
                         .items_end()
                         .gap_1()
-                        .child(div().text_xs().text_color(rgb(0x8a8a98)).child(file.project.clone()))
-                        .child(div().text_xs().text_color(rgb(0x5f5f6c)).child(file.when.clone()));
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x8a8a98))
+                                .child(file.project.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x5f5f6c))
+                                .child(file.when.clone()),
+                        );
                     div()
                         .flex()
                         .items_center()
@@ -1995,34 +2051,70 @@ impl Filex {
                     .text_color(rgb(ORANGE))
                     .child("More results...  (F8 or click)"),
                 Item::Project(pi) => {
-                    let Some(project) = p.projects.get(*pi) else { continue };
+                    let Some(project) = p.projects.get(*pi) else {
+                        continue;
+                    };
                     div()
                         .flex()
                         .items_center()
                         .gap_3()
                         .w_full()
-                        .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(project.name.clone()))
-                        .child(div().text_xs().text_color(rgb(0x7a7a88)).child(project.root.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xd8d8e2))
+                                .child(project.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x7a7a88))
+                                .child(project.root.clone()),
+                        )
                 }
                 Item::Note(ni) => {
-                    let Some(note) = p.notes.get(*ni) else { continue };
+                    let Some(note) = p.notes.get(*ni) else {
+                        continue;
+                    };
                     div()
                         .flex()
                         .items_center()
                         .gap_3()
                         .w_full()
-                        .child(div().text_xs().text_color(rgb(0x7a7a88)).child(note.when.clone()))
-                        .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(note.text.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x7a7a88))
+                                .child(note.when.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xd8d8e2))
+                                .child(note.text.clone()),
+                        )
                 }
                 Item::Action(ai) => {
-                    let Some(action) = p.actions.get(*ai) else { continue };
+                    let Some(action) = p.actions.get(*ai) else {
+                        continue;
+                    };
                     div()
                         .flex()
                         .items_center()
                         .gap_3()
                         .w_full()
-                        .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(action.label.clone()))
-                        .child(div().text_xs().text_color(rgb(0x5f5f6c)).child(action.key.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xd8d8e2))
+                                .child(action.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x5f5f6c))
+                                .child(action.key.clone()),
+                        )
                 }
             };
             list.push(
@@ -2315,12 +2407,7 @@ impl Filex {
                             .child(target.title()),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x5f5f6c))
-                            .child(digit),
-                    );
+                    .child(div().text_xs().text_color(rgb(0x5f5f6c)).child(digit));
             }
             item = item.on_mouse_down(
                 gpui::MouseButton::Left,
@@ -2420,12 +2507,7 @@ impl Filex {
 
     fn render_today(&self, cx: &mut Context<Self>) -> AnyElement {
         if welcome_shown(self.roots.is_empty(), self.total, self.db_error.as_ref()) {
-            let mut block = div()
-                .p_6()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .max_w(px(560.0));
+            let mut block = div().p_6().flex().flex_col().gap_3().max_w(px(560.0));
             block = block
                 .child(
                     div()
@@ -2464,12 +2546,9 @@ impl Filex {
                             }),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x7a7a88))
-                        .child("Excluded by default: node_modules, target, dist, .git, AppData, $RECYCLE.BIN"),
-                )
+                .child(div().text_xs().text_color(rgb(0x7a7a88)).child(
+                    "Excluded by default: node_modules, target, dist, .git, AppData, $RECYCLE.BIN",
+                ))
                 .child(
                     div()
                         .text_xs()
@@ -2542,16 +2621,16 @@ impl Filex {
                                     .child(format!("{:.2}", card.score)),
                             ),
                     )
-                    .child(div().text_xs().text_color(rgb(DIM)).child(card.root.clone()))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x7a7a88))
-                            .child(format!(
-                                "last alive {} · {} files · {} sessions",
-                                card.last_alive, card.files, card.sessions
-                            )),
+                            .text_color(rgb(DIM))
+                            .child(card.root.clone()),
                     )
+                    .child(div().text_xs().text_color(rgb(0x7a7a88)).child(format!(
+                        "last alive {} · {} files · {} sessions",
+                        card.last_alive, card.files, card.sessions
+                    )))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
@@ -2591,7 +2670,12 @@ impl Filex {
                             .text_color(rgb(0xd8d8e2))
                             .child(card.name.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(DIM)).child(card.root.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(DIM))
+                            .child(card.root.clone()),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
@@ -2617,7 +2701,10 @@ impl Filex {
                     .cursor_pointer()
                     .text_xs()
                     .text_color(rgb(0x8fc7ff))
-                    .child(format!("and {} more projects in Projects", today.alive_more))
+                    .child(format!(
+                        "and {} more projects in Projects",
+                        today.alive_more
+                    ))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
@@ -2736,7 +2823,12 @@ impl Filex {
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(CARD))
-                    .child(div().text_sm().text_color(rgb(0xd8d8e2)).child(app.name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0xd8d8e2))
+                            .child(app.name.clone()),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
@@ -2780,15 +2872,10 @@ impl Filex {
                 .text_color(rgb(MUTED))
                 .child("No answer within a week means Let go. A third snooze lets go by itself."),
         );
-        col = col.child(
-            div()
-                .text_xs()
-                .text_color(rgb(ORANGE))
-                .child(format!(
-                    "{} of 5 answers left this week ({} answered)",
-                    data.remaining, data.answered_this_week
-                )),
-        );
+        col = col.child(div().text_xs().text_color(rgb(ORANGE)).child(format!(
+            "{} of 5 answers left this week ({} answered)",
+            data.remaining, data.answered_this_week
+        )));
 
         col = col.child(section_label("Wake cards"));
         if data.cards.is_empty() {
@@ -2828,9 +2915,19 @@ impl Filex {
                             .text_color(rgb(0xcfcfd8))
                             .child(h.path.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8a8a98)).child(h.state.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8a8a98))
+                            .child(h.state.clone()),
+                    )
                     .child(div().text_xs().text_color(rgb(0x6a6a78)).child(snooze))
-                    .child(div().text_xs().text_color(rgb(0x55555f)).child(h.when.clone())),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x55555f))
+                            .child(h.when.clone()),
+                    ),
             );
         }
 
@@ -2855,7 +2952,12 @@ impl Filex {
                             .text_color(rgb(0xcfcfd8))
                             .child(m.path.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(0x8a8a98)).child(m.project.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8a8a98))
+                            .child(m.project.clone()),
+                    )
                     .child(
                         div()
                             .text_xs()
@@ -2898,7 +3000,12 @@ impl Filex {
                             .text_color(rgb(kind_color(n.kind.as_ref())))
                             .child(n.kind.clone()),
                     )
-                    .child(div().text_xs().text_color(rgb(0x55555f)).child(n.when.clone())),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x55555f))
+                            .child(n.when.clone()),
+                    ),
             );
         }
 
@@ -2987,10 +3094,7 @@ impl Filex {
                                 .child(div().text_xs().text_color(rgb(DIM)).child(span.clone()));
                             if *estimated {
                                 row = row.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(ORANGE))
-                                        .child("estimated"),
+                                    div().text_xs().text_color(rgb(ORANGE)).child("estimated"),
                                 );
                             }
                             if !writer.is_empty() {
@@ -3046,7 +3150,13 @@ impl Filex {
                                 .border_b_1()
                                 .border_color(rgb(0x14141a))
                                 .child(div().w(px(2.0)).h(px(14.0)).bg(rgb(*accent)))
-                                .child(div().w(px(40.0)).text_xs().text_color(rgb(0x6a6a78)).child(time.clone()))
+                                .child(
+                                    div()
+                                        .w(px(40.0))
+                                        .text_xs()
+                                        .text_color(rgb(0x6a6a78))
+                                        .child(time.clone()),
+                                )
                                 .child(
                                     div()
                                         .w(px(52.0))
@@ -3133,7 +3243,12 @@ impl Filex {
                                 .child(view.name.clone()),
                         ),
                 )
-                .child(div().text_xs().text_color(rgb(DIM)).child(view.root.clone()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(DIM))
+                        .child(view.root.clone()),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -3141,26 +3256,17 @@ impl Filex {
                         .child(format!("Last alive: {}", view.last_alive)),
                 );
             if let Some(line) = &view.majority_writer {
-                block = block.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(ORANGE))
-                        .child(line.clone()),
-                );
+                block = block.child(div().text_xs().text_color(rgb(ORANGE)).child(line.clone()));
             }
             if !view.writers.is_empty() {
-                block = block.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(view.writers.iter().map(|line| {
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x7a7a88))
-                                .child(line.clone())
-                        })),
-                );
+                block = block.child(div().flex().flex_col().gap_1().children(
+                    view.writers.iter().map(|line| {
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x7a7a88))
+                            .child(line.clone())
+                    }),
+                ));
             }
             if !view.continue_files.is_empty() {
                 block = block.child(section_label("Continue"));
@@ -3198,8 +3304,18 @@ impl Filex {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().text_xs().text_color(rgb(0x6a6a78)).child(s.when.clone()))
-                        .child(div().text_sm().text_color(rgb(0xcfcfd8)).child(s.label.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x6a6a78))
+                                .child(s.when.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xcfcfd8))
+                                .child(s.label.clone()),
+                        )
                         .child(div().flex_1())
                         .child(
                             div()
@@ -3224,14 +3340,11 @@ impl Filex {
                         .child(file.clone())
                         .on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(
-                                move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                                    open_path(&path);
-                                    this.status =
-                                        Some(SharedString::from(format!("Opened {path}")));
-                                    cx.notify();
-                                },
-                            ),
+                            cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                open_path(&path);
+                                this.status = Some(SharedString::from(format!("Opened {path}")));
+                                cx.notify();
+                            }),
                         ),
                 );
             }
@@ -3270,73 +3383,61 @@ impl Filex {
                     let card = &cards[card_ix];
                     let id = card.id;
                     items.push(
-                        div()
-                            .h(px(100.0))
-                            .px_4()
-                            .pt_2()
-                            .child(
-                                div()
-                                    .id(("project", card_ix))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .p_3()
-                                    .h_full()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(LINE))
-                                    .bg(rgb(CARD))
-                                    .hover(|style| style.bg(rgb(0x1a1a22)))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(div().size_2().rounded_full().bg(rgb(card.accent)))
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(FG))
-                                                    .child(card.name.clone()),
-                                            )
-                                            .child(div().flex_1())
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(0x8a8a98))
-                                                    .child(format!("{:.2}", card.score)),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(DIM))
-                                            .child(card.root.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0x7a7a88))
-                                            .child(format!(
-                                                "last alive {}  ·  {} files  ·  {} sessions",
-                                                card.last_alive, card.files, card.sessions
-                                            )),
-                                    )
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(
-                                            move |this,
-                                                  _event: &gpui::MouseDownEvent,
-                                                  _window,
-                                                  cx| {
-                                                this.open_project(id);
-                                                cx.notify();
-                                            },
+                        div().h(px(100.0)).px_4().pt_2().child(
+                            div()
+                                .id(("project", card_ix))
+                                .cursor_pointer()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_3()
+                                .h_full()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .bg(rgb(CARD))
+                                .hover(|style| style.bg(rgb(0x1a1a22)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().size_2().rounded_full().bg(rgb(card.accent)))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(FG))
+                                                .child(card.name.clone()),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x8a8a98))
+                                                .child(format!("{:.2}", card.score)),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(DIM))
+                                        .child(card.root.clone()),
+                                )
+                                .child(div().text_xs().text_color(rgb(0x7a7a88)).child(format!(
+                                    "last alive {}  ·  {} files  ·  {} sessions",
+                                    card.last_alive, card.files, card.sessions
+                                )))
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(
+                                        move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                            this.open_project(id);
+                                            cx.notify();
+                                        },
                                     ),
-                            ),
+                                ),
+                        ),
                     );
                 }
                 items
@@ -3412,7 +3513,12 @@ impl Filex {
                     .border_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(CARD))
-                    .child(div().text_xs().text_color(rgb(0x7a7a88)).child(note.when.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x7a7a88))
+                            .child(note.when.clone()),
+                    )
                     .child(
                         div()
                             .text_sm()
@@ -3574,7 +3680,12 @@ impl Filex {
                                 .text_color(rgb(ORANGE))
                                 .child(name.clone()),
                         )
-                        .child(div().text_xs().text_color(rgb(0xd8d8e2)).child(query.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xd8d8e2))
+                                .child(query.clone()),
+                        )
                         .into_any_element()
                 })
                 .collect()
@@ -3612,7 +3723,9 @@ impl Filex {
                     .py_2()
                     .text_xs()
                     .text_color(rgb(0x6a6a78))
-                    .child("Live searches. The set follows the files on disk. Press Escape to close."),
+                    .child(
+                        "Live searches. The set follows the files on disk. Press Escape to close.",
+                    ),
             );
         div()
             .absolute()
@@ -3653,9 +3766,7 @@ impl Filex {
             let short = &group.hash[..group.hash.len().min(12)];
             let head = format!(
                 "{} files  ·  {} bytes  ·  hash {}...",
-                group.total,
-                group.size,
-                short
+                group.total, group.size, short
             );
             body.push(
                 div()
@@ -3928,8 +4039,8 @@ impl Render for Filex {
         };
 
         // W8: the watcher banner, shown on Today, Projects and Inbox.
-        let show_watcher_banner = self.watcher_off
-            && matches!(screen, Screen::Today | Screen::Projects | Screen::Inbox);
+        let show_watcher_banner =
+            self.watcher_off && matches!(screen, Screen::Today | Screen::Projects | Screen::Inbox);
         let divider_color = if self.dragging_divider { ORANGE } else { LINE };
         let divider = div()
             .id("pane-divider")
@@ -4038,15 +4149,17 @@ impl Render for Filex {
                             .child("Copy crash note")
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
-                                cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                                    let ok = shell::copy_to_clipboard(&text);
-                                    this.status = Some(SharedString::from(if ok {
-                                        "Crash note copied."
-                                    } else {
-                                        "Could not copy the crash note."
-                                    }));
-                                    cx.notify();
-                                }),
+                                cx.listener(
+                                    move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                        let ok = shell::copy_to_clipboard(&text);
+                                        this.status = Some(SharedString::from(if ok {
+                                            "Crash note copied."
+                                        } else {
+                                            "Could not copy the crash note."
+                                        }));
+                                        cx.notify();
+                                    },
+                                ),
                             ),
                     )
                     .child(
@@ -4068,9 +4181,11 @@ impl Render for Filex {
         }
         root = root
             .child(main_row)
-            .on_mouse_move(cx.listener(
-                |this, event: &gpui::MouseMoveEvent, _window, cx| this.on_mouse_move(event, cx),
-            ))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, _window, cx| {
+                    this.on_mouse_move(event, cx)
+                }),
+            )
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _event: &gpui::MouseUpEvent, _window, cx| this.end_drag(cx)),
@@ -4175,7 +4290,7 @@ fn open_window(
     cx: &mut App,
     started: Instant,
     warm: Option<Instant>,
-    first: Option<Result<(Vec<Row>, i64, Vec<SharedString>), String>>,
+    first: Option<FirstData>,
     initial: Screen,
     inbox_overlay: bool,
 ) {
@@ -4201,6 +4316,14 @@ fn open_window(
         cx.activate(true);
         return;
     }
+    let want_today = initial == Screen::Today && !inbox_overlay;
+    // A warm open reads the rows and Today on a worker while the GPU session
+    // attaches. A cold start already read them on the loader thread.
+    let data_handle = if first.is_none() {
+        Some(std::thread::spawn(move || load_first(want_today)))
+    } else {
+        None
+    };
     // A closed window left the app headless. Attach the GPU session again.
     let t = Instant::now();
     if cx.graphical_environment().is_none() {
@@ -4212,28 +4335,41 @@ fn open_window(
         mark("gpu_attach", t);
     }
     let t = Instant::now();
-    let (rows, total, roots, load_error) = match first {
-        Some(Ok((rows, total, roots))) => (rows, total, roots, None),
-        Some(Err(error)) => (Vec::new(), 0, Vec::new(), Some(error)),
-        None => match load() {
-            Ok((rows, total, roots)) => (rows, total, roots, None),
-            Err(error) => (Vec::new(), 0, Vec::new(), Some(error)),
+    let first = match first {
+        Some(data) => data,
+        None => match data_handle {
+            Some(handle) => handle.join().unwrap_or_else(|_| {
+                let message = "the startup loader stopped".to_string();
+                FirstData {
+                    loaded: Err(message.clone()),
+                    today: want_today.then(|| Err(message)),
+                }
+            }),
+            None => load_first(want_today),
         },
     };
-    mark("rows_load", t);
+    mark("data_join", t);
+    let (rows, total, roots, load_error) = match first.loaded {
+        Ok((rows, total, roots)) => (rows, total, roots, None),
+        Err(error) => (Vec::new(), 0, Vec::new(), Some(error)),
+    };
     let data_dir = filex_core::data_dir();
     let pane_path = data_dir.join("pane-width");
     let t = Instant::now();
     let pane = Pane::load(&pane_path, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX);
     mark("pane", t);
     let pane_shown = pane.width();
-    // Today is the first screen: its three bands are read once, before the frame.
-    // The Inbox and Resume screens do not show Today, so they skip this read.
+    // Today is the first screen: its three bands were read with the rows,
+    // before the frame. Inbox and Resume do not show Today, so they skip it.
     let t = Instant::now();
-    let (today_first, today_error) = if initial == Screen::Today && !inbox_overlay {
-        match load_today_snapshot() {
-            Ok(today) => (Some(today), None),
-            Err(error) => (None, Some(error)),
+    let (today_first, today_error) = if want_today {
+        match first.today {
+            Some(Ok(today)) => (Some(today), None),
+            Some(Err(error)) => (None, Some(error)),
+            None => match load_today_snapshot() {
+                Ok(today) => (Some(today), None),
+                Err(error) => (None, Some(error)),
+            },
         }
     } else {
         (None, None)
@@ -4244,7 +4380,7 @@ fn open_window(
         println!("db_error={message}");
     }
     let db_error = startup_error.map(SharedString::from);
-    mark("today_load", t);
+    mark("today_ready", t);
     let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
     let t = Instant::now();
     cx.open_window(
@@ -4299,7 +4435,9 @@ fn open_window(
                 projects_loaded: false,
                 project_open: None,
                 inbox_overlay: if inbox_overlay {
-                    Some(InboxState { input: String::new() })
+                    Some(InboxState {
+                        input: String::new(),
+                    })
                 } else {
                     None
                 },
@@ -4402,7 +4540,10 @@ fn pause_from_shell(cx: &mut App) {
                 let _ = view.update(cx, |this, cx| this.on_paused(label, cx));
             }
         }
-        Err(error) => println!("paused_ms={} pause_error={error:#}", started.elapsed().as_millis()),
+        Err(error) => println!(
+            "paused_ms={} pause_error={error:#}",
+            started.elapsed().as_millis()
+        ),
     }
 }
 
@@ -4425,16 +4566,11 @@ fn main() {
         return;
     };
     // One read, before the window exists. It runs on a helper thread so the
-    // database read overlaps the GPU device and window class setup. This
-    // thread also owns the schema and index migration: the watcher, clock
-    // and foreground threads start only after it finishes.
-    let loader = std::thread::spawn(|| {
-        let t = Instant::now();
-        let data = load();
-        println!("load_ms={}", t.elapsed().as_millis());
-        mark("load_worker", t);
-        data
-    });
+    // database read overlaps the GPU device and window class setup. It reads
+    // the rows and the Today snapshot over one connection. This thread also
+    // owns the schema and index migration: the watcher, clock and foreground
+    // threads start only after it finishes.
+    let loader = std::thread::spawn(|| load_first(true));
 
     // Closing the last window leaves the process in the tray. Only Quit ends it.
     let t = Instant::now();
@@ -4444,9 +4580,13 @@ fn main() {
     app.with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             mark("run_callback", started);
-            let loaded = loader
-                .join()
-                .unwrap_or_else(|_| Err("the startup loader stopped".to_string()));
+            let loaded = loader.join().unwrap_or_else(|_| {
+                let message = "the startup loader stopped".to_string();
+                FirstData {
+                    loaded: Err(message.clone()),
+                    today: Some(Err(message)),
+                }
+            });
             mark("load_join", started);
             let t = Instant::now();
             start_watcher();
@@ -4484,14 +4624,7 @@ fn main() {
                 }
             })
             .detach();
-            open_window(
-                cx,
-                started,
-                None,
-                Some(loaded),
-                Screen::Today,
-                false,
-            );
+            open_window(cx, started, None, Some(loaded), Screen::Today, false);
         });
 }
 

@@ -31,7 +31,7 @@
     <p class="eyebrow">How it works</p>
     <h1>The disk already remembers. Filex listens.</h1>
     <p class="lede">Six parts, one promise: nothing goes missing without a line in the ledger and a question on screen.</p>
-    <p class="note">This page describes the design as built through W24. The <a href="index.html">home page</a> lists what ships today, the latest <a href="blog/one-million-current.html">build log</a> records the newest numbers, and <code>ROADMAP.md</code> and <code>PERF.md</code> hold the measured truth and the 1.0 work queue.</p>
+    <p class="note">This page describes the design as built through W24. The <a href="index.html">home page</a> lists what ships today, the latest <a href="blog/build-log-06.html">build log</a> records the newest numbers, and <code>ROADMAP.md</code> and <code>PERF.md</code> hold the measured truth and the 1.0 work queue.</p>
 
     <h2>1. It reads the change journal</h2>
     <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
@@ -53,7 +53,7 @@
 
     <h2>4. It ranks what is alive</h2>
     <p>One number from 0 to 1 decides order. Recency has a 14-day half-life. Ten opens in 30 days counts as regular use, and more do not count. A project with an open session never falls below 0.6.</p>
-    <p>The score is stored, not computed on every draw. Rank rescore runs in one transaction. Since the 16 Dec follow-up it computes each project's best score in the file loop, scans files in id order, and updates the score copy on the file row in the same loop. On 100,000 files it fell from 622.6–662.7 ms to 489.1–504.2 ms in three final A/B pairs (about 20% faster). On the rebuilt 1M index on 18 Dec it took 4.27 s for 1,020,000 rows, against 10.04 s in the earlier A/B. See <a href="blog/one-million-current.html">build log 05</a>.</p>
+    <p>The score is stored, not computed on every draw. Rank rescore runs in one transaction. Since the 16 Dec follow-up it computes each project's best score in the file loop, scans files in id order, and updates the score copy on the file row in the same loop. On 100,000 files it fell from 622.6–662.7 ms to 489.1–504.2 ms in three final A/B pairs (about 20% faster). On the fresh 1M index on 18 Dec it took 8,254 ms for 1,020,000 rows while the PC ran about 2x slower, and 4,276 ms in the morning on the prior build, against 10.04 s in the earlier A/B. See <a href="blog/build-log-06.html">build log 06</a>.</p>
 
     <h2>5. It asks about what went quiet</h2>
     <p>A thing goes quiet after 21 days without an open, if it was opened twice before, and if its project is quiet too. Then it joins the Wake queue.</p>
@@ -66,24 +66,24 @@
       <li>The index is read before the window opens. A frame does no disk work.</li>
       <li>Only the rows on screen are drawn. 100,000 rows cost the same memory as 18.</li>
       <li>Closing the window releases the GPU session: the tray settles near 35 MB working set, inside the tray budget in <code>bench/budgets.toml</code>.</li>
-      <li>The timeline pages with keyset cursors: 0.184 to 0.194 ms p95 in the latest three clean gates for a 200-event page over 100,000 events, 0.16 to 0.22 ms in the 16 Dec gates, and 1.671 ms p95 for 200 pages of 200 rows over 1,000,000 events with 0 duplicates (all runs under the timeline budget in <code>bench/budgets.toml</code>). The app uses 400-event pages.</li>
+      <li>The timeline pages with keyset cursors: 0.184 to 0.194 ms p95 in the morning clean gates for a 200-event page over 100,000 events, 0.321 to 1.605 ms p95 in the loaded final-build gates, and 1.672 ms p95 for 200 pages of 200 rows over 1,000,000 events with 0 duplicates (all runs under the timeline budget in <code>bench/budgets.toml</code>). The app uses 400-event pages.</li>
       <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
       <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
       <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
-      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Medium match sets (512 ids or more) walk the ranked index with a hash set, up to a 16,384-row cap, then fall back to the id-set join. Rank keeps its score on the file row. p50 0.57–0.58 ms, p95 0.73–0.79 ms in the latest three clean gates; p50 0.59–0.60 / p95 0.70–0.71 ms on the rebuilt 1M index, with the 30-query set at p95 0.83 ms (was 0.84 ms).</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Medium match sets (512 ids or more) walk the ranked index with a hash set, up to a 16,384-row cap, then fall back to the id-set join. Rank keeps its score on the file row. p50 0.57–0.58 ms, p95 0.73–0.79 ms in the morning clean gates; loaded final-build gates p50 0.57–1.10 / p95 0.64–2.00 ms; p50 0.60 / p95 0.69 ms on the fresh final-build 1M index, with the 30-query set at p95 0.66 ms (30 of 30).</li>
     </ul>
-    <p class="note">Two laws still miss at 1M: warm reopen from the tray takes 183 to 185 ms against the 100 / 40 ms warm-open budget in <code>bench/budgets.toml</code> (138 to 164 ms on the 100k index), because GPUI rebuilds the D3D11 device (about 111 ms at 1M) and the window renderer; and 1M window working set is 79.9 to 101.6 MB against 90 MB (62.5 to 69.5 MB on the 100k control). Cold start at 1M passes at 199 to 218 ms against 300 ms, and Today load is 22 ms (was 55 ms).</p>
+    <p class="note">Two laws still miss at 1M in some runs: warm reopen from the tray took 117 to 296 ms in morning probes and 263 to 388 ms plus one 1,262 ms stall in loaded final probes, against the 100 / 40 ms warm-open budget in <code>bench/budgets.toml</code>. The data load is now 2 to 5 ms; most of the time is GPUI rebuilding the D3D11 device and the window renderer (GPU attach about 100 ms in the morning, 220 to 263 ms in the loaded afternoon, also on an empty database). Window memory at 1M was 67.5 to 84.8 MB in the final six probes (0 of 12 readings over 90 MB), but earlier same-build probes reached 94.9 MB against the 90 MB budget (62.5 to 69.5 MB on the 100k control). Cold start at 1M was 162 to 234 ms in earlier final-build probes and 199 to 442 ms in the loaded final six (two over 300 ms). Today read is 2 to 9 ms (was 16 to 27 ms after the last-alive cache, 53 to 55 ms before).</p>
 
     <h2>What 1.0 still needs</h2>
     <p>The feature work through W24 is built. The 1.0 queue is packaging and proof, not new screens:</p>
     <ol>
       <li>Build and sign the MSI, then test install, upgrade and uninstall on a clean VM.</li>
-      <li>Fix or record the two remaining 1M app misses: warm open 183–185 ms against 100 / 40 ms, and working set 79.9–101.6 MB against 90 MB (limits in <code>bench/budgets.toml</code>). Cold start now passes at 199–218 ms, and Today load is 22 ms after the cached last-alive column.</li>
+      <li>Record the two remaining 1M app misses: warm open 117–296 ms morning and 263–388 ms loaded final probes against 100 / 40 ms, and working set 67.5–84.8 MB in the final six probes with earlier same-build probes at 94.9 MB against 90 MB (limits in <code>bench/budgets.toml</code>). Row load is 2–5 ms and Today read is 2–9 ms after the cached live count, project score index and overlapped read.</li>
       <li>Test 30 real queries; the current 30-query set is synthetic and passes 30 of 30.</li>
       <li>Run a second machine, a low-RAM laptop, battery and idle-CPU checks.</li>
       <li>Do the Narrator and text-scale pass, the ten-person beta, then tag 1.0.</li>
     </ol>
-    <p>The ordered queue, P1 performance leads, file map and rules for the next agent are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The newest measurements are in <a href="blog/one-million-current.html">build log 05</a> and <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
+    <p>The ordered queue, P1 performance leads, file map and rules for the next agent are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The newest measurements are in <a href="blog/build-log-06.html">build log 06</a> and <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
 
     <h2>Run it today</h2>
     <pre><code>cargo build --release

@@ -37,12 +37,23 @@ fn pause_saves_project_files_and_intent() {
     assert_eq!(point.project.as_deref(), Some("demo"));
     assert_eq!(point.label, "demo");
     assert_eq!(point.note.as_deref(), Some("finish the undo card"));
-    assert!(point.files.iter().any(|p| p.ends_with("notes.md")), "{:?}", point.files);
+    assert!(
+        point.files.iter().any(|p| p.ends_with("notes.md")),
+        "{:?}",
+        point.files
+    );
 
     let saved = points::last(&conn).unwrap().expect("a point is saved");
     assert_eq!(saved.id, point.id);
     assert_eq!(saved.note.as_deref(), Some("finish the undo card"));
-    assert_eq!(points::get(&conn, point.id).unwrap().unwrap().project.as_deref(), Some("demo"));
+    assert_eq!(
+        points::get(&conn, point.id)
+            .unwrap()
+            .unwrap()
+            .project
+            .as_deref(),
+        Some("demo")
+    );
     assert_eq!(points::list(&conn, 10).unwrap().len(), 1);
 
     // A second pause without intent keeps the project and drops the note.
@@ -65,7 +76,9 @@ fn undo_moves_a_renamed_file_back_by_fid() {
     index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
     assert!(b.exists() && !a.exists());
 
-    let outcome = undo::undo_last(&mut conn, &data).unwrap().expect("a line to undo");
+    let outcome = undo::undo_last(&mut conn, &data)
+        .unwrap()
+        .expect("a line to undo");
     assert_eq!(outcome.kind, "move");
     assert!(outcome.ok, "{}", outcome.message);
     assert!(a.exists(), "the file is back at its old path");
@@ -73,12 +86,21 @@ fn undo_moves_a_renamed_file_back_by_fid() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
 
     let path: String = conn
-        .query_row("SELECT path FROM files WHERE fid IS NOT NULL", [], |r| r.get(0))
+        .query_row("SELECT path FROM files WHERE fid IS NOT NULL", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert!(path.ends_with("alpha.txt"), "{path}");
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        1,
+        "a move back keeps the cached live count"
+    );
 
     // The next undo reaches the first scan's write line; it has no copy.
-    let older = undo::undo_last(&mut conn, &data).unwrap().expect("the write line is older");
+    let older = undo::undo_last(&mut conn, &data)
+        .unwrap()
+        .expect("the write line is older");
     assert!(!older.ok);
     assert!(older.no_copy);
     assert!(older.message.to_lowercase().contains("no copy"));
@@ -133,6 +155,9 @@ fn undo_delete_restores_a_saved_copy_or_marks_no_copy() {
         params![id, file.to_string_lossy()],
     )
     .unwrap();
+    conn.execute("UPDATE files SET missing = 1 WHERE id = ?1", params![id])
+        .unwrap();
+    assert_eq!(db::recount_live(&conn).unwrap(), 0);
 
     let mut conn = conn;
     let outcome = undo::undo_last(&mut conn, &data).unwrap().unwrap();
@@ -140,9 +165,16 @@ fn undo_delete_restores_a_saved_copy_or_marks_no_copy() {
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "precious bytes");
     let missing: i64 = conn
-        .query_row("SELECT missing FROM files WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT missing FROM files WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(missing, 0);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        1,
+        "the cached count follows a file brought back from missing"
+    );
 
     // A delete with no Recycle Bin entry and no copy says so in the ledger.
     let gone = root.join("gone.md");
@@ -157,7 +189,11 @@ fn undo_delete_restores_a_saved_copy_or_marks_no_copy() {
     assert!(outcome.no_copy);
     assert!(outcome.message.to_lowercase().contains("no copy"));
     let marked: i64 = conn
-        .query_row("SELECT COUNT(*) FROM events WHERE kind = 'no_copy' AND source = 'undo'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'no_copy' AND source = 'undo'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(marked, 1, "the no copy mark is on the ledger");
     assert!(!gone.exists());
@@ -183,7 +219,69 @@ fn undo_write_puts_the_old_bytes_back() {
     assert_eq!(outcome.kind, "write");
     assert!(outcome.ok, "{}", outcome.message);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "version one");
-    assert!(undo::undo_last(&mut conn, &data).unwrap().is_none(), "nothing left to undo");
+    assert!(
+        undo::undo_last(&mut conn, &data).unwrap().is_none(),
+        "nothing left to undo"
+    );
+}
+
+#[test]
+fn a_failed_undo_rolls_back_the_file_row_and_live_count() {
+    let (dir, mut conn, data) = setup();
+    let root = dir.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("precious.md");
+    std::fs::write(&file, "precious bytes").unwrap();
+    let id = add_file(&conn, "v:17", &file, 100);
+    snapshots::checkpoint(&conn, &data, id, &file, 14, "test").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    conn.execute(
+        "INSERT INTO events(ts, kind, source, file_id, path) VALUES (1, 'delete', 'journal', ?1, ?2)",
+        params![id, file.to_string_lossy()],
+    )
+    .unwrap();
+    conn.execute("UPDATE files SET missing = 1 WHERE id = ?1", params![id])
+        .unwrap();
+    assert_eq!(db::recount_live(&conn).unwrap(), 0);
+
+    // The file copy succeeds, then the undo ledger line fails. The file row
+    // and its live-count delta must roll back with it.
+    conn.execute_batch(
+        "CREATE TRIGGER undo_log_fails BEFORE INSERT ON events
+         WHEN NEW.source = 'undo'
+         BEGIN SELECT RAISE(ABORT, 'undo log failed'); END;",
+    )
+    .unwrap();
+    assert!(undo::undo_last(&mut conn, &data).is_err());
+    let missing: i64 = conn
+        .query_row("SELECT missing FROM files WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(missing, 1, "the file row stays missing after the rollback");
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        0,
+        "the live count does not move without the ledger line"
+    );
+    let undo_lines: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events WHERE source = 'undo'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(undo_lines, 0);
+
+    // With the fault gone the same undo runs cleanly and moves the count once.
+    conn.execute_batch("DROP TRIGGER undo_log_fails;").unwrap();
+    let outcome = undo::undo_last(&mut conn, &data).unwrap().unwrap();
+    assert!(outcome.ok, "{}", outcome.message);
+    let missing: i64 = conn
+        .query_row("SELECT missing FROM files WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(missing, 0);
+    assert_eq!(db::live_count(&conn).unwrap(), 1);
 }
 
 #[test]
@@ -192,7 +290,11 @@ fn clock_runs_each_job_on_its_own_period() {
     let start = 1_000_000i64;
     let first = clock::run_due(&conn, start).unwrap();
     for name in ["rank", "wake", "nightly_check", "nightly_prune"] {
-        assert!(first.iter().any(|job| job == name), "first run has {name}: {:?}", first);
+        assert!(
+            first.iter().any(|job| job == name),
+            "first run has {name}: {:?}",
+            first
+        );
     }
     assert!(clock::run_due(&conn, start + 10).unwrap().is_empty());
 
@@ -201,8 +303,16 @@ fn clock_runs_each_job_on_its_own_period() {
 
     let weekly = clock::run_due(&conn, start + clock::WAKE_PERIOD_SECS).unwrap();
     assert!(weekly.iter().any(|job| job == "wake"), "{:?}", weekly);
-    assert!(weekly.iter().any(|job| job == "nightly_check"), "{:?}", weekly);
-    assert!(weekly.iter().any(|job| job == "nightly_prune"), "{:?}", weekly);
+    assert!(
+        weekly.iter().any(|job| job == "nightly_check"),
+        "{:?}",
+        weekly
+    );
+    assert!(
+        weekly.iter().any(|job| job == "nightly_prune"),
+        "{:?}",
+        weekly
+    );
 
     let stamp = db::get_meta(&conn, "clock.rank").unwrap();
     assert!(stamp.is_some(), "the rank stamp is stored");
@@ -269,7 +379,11 @@ fn search_pages_are_keyset_ordered_with_no_gaps_or_duplicates() {
 
     let first = timeline::search(&conn, "alpha", 10).unwrap();
     assert_eq!(first.len(), 5);
-    assert!(first[0].snippet.contains(timeline::SNIPPET_OPEN), "{}", first[0].snippet);
+    assert!(
+        first[0].snippet.contains(timeline::SNIPPET_OPEN),
+        "{}",
+        first[0].snippet
+    );
 }
 
 /// Builds the ordered ids directly from the search rule (FTS5 prefix query,
@@ -317,7 +431,13 @@ fn insert_doc(conn: &Connection, id: i64, path: &str, score: f64, seen: i64, bod
 fn fast_ascii_walk_gives_the_same_hits_as_the_fts_query() {
     let (_dir, conn, _data) = setup();
     let docs = [
-        (1i64, "C:/work/Alpha one.md", 0.9f64, 500i64, "alpha beta under_score 123"),
+        (
+            1i64,
+            "C:/work/Alpha one.md",
+            0.9f64,
+            500i64,
+            "alpha beta under_score 123",
+        ),
         (2, "C:/work/notes-b.md", 0.5, 300, "ALPHABET and beta"),
         (3, "C:/work/plan.md", 0.5, 400, "gamma delta"),
         (4, "C:/work/file-000123.md", 0.2, 900, "foo bar café"),
@@ -330,7 +450,16 @@ fn fast_ascii_walk_gives_the_same_hits_as_the_fts_query() {
     // Prefixes, two words, digits, punctuation, mixed case, an underscore
     // query and a diacritic match (the last two take the match-list path; the
     // non-ASCII row goes through the FTS5 probe).
-    for q in ["alp", "ALPHA", "beta gam", "file-000", "123", "foo_bar", "cafe", "zzz-no-match"] {
+    for q in [
+        "alp",
+        "ALPHA",
+        "beta gam",
+        "file-000",
+        "123",
+        "foo_bar",
+        "cafe",
+        "zzz-no-match",
+    ] {
         let expected = fts_expected_ids(&conn, q, 20);
         let got: Vec<i64> = timeline::search(&conn, q, 20)
             .unwrap()
@@ -379,12 +508,20 @@ fn a_match_beyond_the_walk_cap_is_found_through_the_match_list() {
     conn.execute_batch("BEGIN").unwrap();
     for n in 0..2100i64 {
         let path = format!("C:/work/f{n}.md");
-        let body = if n == 2099 { "zebra crossing" } else { "plain words" };
+        let body = if n == 2099 {
+            "zebra crossing"
+        } else {
+            "plain words"
+        };
         insert_doc(&conn, n + 1, &path, -(n as f64), 100, body);
     }
     conn.execute_batch("COMMIT").unwrap();
     let hits = timeline::search(&conn, "zebra", 10).unwrap();
-    assert_eq!(hits.len(), 1, "the last-ranked match is found through the match-list path");
+    assert_eq!(
+        hits.len(),
+        1,
+        "the last-ranked match is found through the match-list path"
+    );
     assert_eq!(hits[0].id, 2100);
     assert!(hits[0].snippet.contains(timeline::SNIPPET_OPEN));
 }
@@ -395,7 +532,14 @@ fn match_list_pages_keep_rank_order_without_gaps() {
     conn.execute_batch("BEGIN").unwrap();
     for n in 0..80i64 {
         let path = format!("C:/work/f{n}.md");
-        insert_doc(&conn, n + 1, &path, (80 - n) as f64 / 100.0, 1000 + n, "foo_bar");
+        insert_doc(
+            &conn,
+            n + 1,
+            &path,
+            (80 - n) as f64 / 100.0,
+            1000 + n,
+            "foo_bar",
+        );
     }
     conn.execute_batch("COMMIT").unwrap();
     let expected = fts_expected_ids(&conn, "foo_bar", 100);
@@ -445,7 +589,12 @@ fn a_medium_match_list_walks_the_ranked_index_and_pages() {
     let first = timeline::search_page(&conn, "flint_cloud", 50, None).unwrap();
     let next = first.next.expect("a next page cursor");
     let second = timeline::search_page(&conn, "flint_cloud", 50, Some(&next)).unwrap();
-    let ids: Vec<i64> = first.hits.iter().chain(second.hits.iter()).map(|h| h.id).collect();
+    let ids: Vec<i64> = first
+        .hits
+        .iter()
+        .chain(second.hits.iter())
+        .map(|h| h.id)
+        .collect();
     assert_eq!(ids, fts_expected_ids(&conn, "flint_cloud", 100));
 }
 
@@ -482,13 +631,20 @@ fn a_dense_ascii_query_beyond_the_walk_cap_falls_back_to_the_ranked_fts_scan() {
     // is over MATCH_LIMIT, so only the exact ranked FTS query returns the page.
     for n in 0..10300i64 {
         let path = format!("C:/work/f{n}.md");
-        let body = if n < 2000 { "plain words" } else { "zebra crossing" };
+        let body = if n < 2000 {
+            "plain words"
+        } else {
+            "zebra crossing"
+        };
         insert_doc(&conn, n + 1, &path, (10300 - n) as f64, 100, body);
     }
     conn.execute_batch("COMMIT").unwrap();
     let expected = fts_expected_ids(&conn, "zebra", 50);
     assert_eq!(expected.len(), 50);
-    assert_eq!(expected[0], 2001, "the top matches sit below the non-matching rows");
+    assert_eq!(
+        expected[0], 2001,
+        "the top matches sit below the non-matching rows"
+    );
     let got: Vec<i64> = timeline::search(&conn, "zebra", 50)
         .unwrap()
         .into_iter()

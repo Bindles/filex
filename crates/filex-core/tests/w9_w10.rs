@@ -65,13 +65,33 @@ fn today_shows_continue_alive_changed_and_wake() {
     }
 
     let quiet = insert_file(&conn, "C:/old/f.md", None, ts - 40 * DAY);
-    insert_event(&conn, ts - 41 * DAY, "open", "test", Some(quiet), None, "C:/old/f.md");
-    insert_event(&conn, ts - 40 * DAY, "open", "test", Some(quiet), None, "C:/old/f.md");
+    insert_event(
+        &conn,
+        ts - 41 * DAY,
+        "open",
+        "test",
+        Some(quiet),
+        None,
+        "C:/old/f.md",
+    );
+    insert_event(
+        &conn,
+        ts - 40 * DAY,
+        "open",
+        "test",
+        Some(quiet),
+        None,
+        "C:/old/f.md",
+    );
     assert_eq!(wake::enroll(&conn, ts).unwrap(), 1);
 
     let page = today::snapshot(&conn, ts).unwrap();
     assert_eq!(page.continue_cards.len(), 6, "six Continue cards, no more");
-    assert_eq!(page.alive.len(), 1, "the seventh project is alive, not in Continue");
+    assert_eq!(
+        page.alive.len(),
+        1,
+        "the seventh project is alive, not in Continue"
+    );
     assert_eq!(page.alive[0].name, "p7");
     assert_eq!(page.changed_today.len(), 7, "every file changed today");
     assert_eq!(page.changed_today[0].kind, "write");
@@ -146,18 +166,12 @@ fn today_cards_keep_the_same_order_and_counts_as_cards() {
         let id = insert_file(&conn, &path, Some(n), last_seen);
         insert_event(&conn, last_seen, "write", "test", Some(id), Some(n), &path);
     }
-    // Two projects get real rank scores; the rest tie on score and fall back
+    // Two projects get cached scores; the rest tie on score and fall back
     // to last-alive and name, the same way projects::cards sorts them.
-    conn.execute(
-        "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES ('project', 2, 2.0, ?1)",
-        params![ts],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES ('project', 5, 3.0, ?1)",
-        params![ts],
-    )
-    .unwrap();
+    conn.execute("UPDATE projects SET score = 2.0 WHERE id = 2", [])
+        .unwrap();
+    conn.execute("UPDATE projects SET score = 3.0 WHERE id = 5", [])
+        .unwrap();
 
     let all = filex_core::projects::cards(&conn).unwrap();
     let (continue_cards, alive, more) =
@@ -165,7 +179,10 @@ fn today_cards_keep_the_same_order_and_counts_as_cards() {
     let expected_continue: Vec<i64> = all.iter().take(6).map(|card| card.id).collect();
     let expected_alive: Vec<i64> = all.iter().skip(6).map(|card| card.id).collect();
     assert_eq!(
-        continue_cards.iter().map(|card| card.id).collect::<Vec<_>>(),
+        continue_cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<Vec<_>>(),
         expected_continue,
         "Continue keeps the cards() order"
     );
@@ -178,10 +195,63 @@ fn today_cards_keep_the_same_order_and_counts_as_cards() {
     assert_eq!(continue_cards[0].id, 5, "highest score first");
     assert_eq!(continue_cards[1].id, 2, "second score next");
     assert_eq!(
-        continue_cards.iter().map(|card| card.files).collect::<Vec<_>>(),
-        all.iter().take(6).map(|card| card.files).collect::<Vec<_>>(),
+        continue_cards
+            .iter()
+            .map(|card| card.files)
+            .collect::<Vec<_>>(),
+        all.iter()
+            .take(6)
+            .map(|card| card.files)
+            .collect::<Vec<_>>(),
         "counts on Continue cards match cards()"
     );
+}
+
+#[test]
+fn today_cards_fall_back_to_alive_projects_when_quiet_scores_fill_the_slice() {
+    let conn = db::open_memory().unwrap();
+    let ts = 2_000_000_000i64;
+    for n in 1..=29 {
+        let (score, alive) = if n <= 6 {
+            (10.0, ts - 120)
+        } else if n <= 26 {
+            (9.0, ts - 10 * DAY)
+        } else {
+            (1.0, ts - 60)
+        };
+        conn.execute(
+            "INSERT INTO projects(id, name, root, created_at, last_alive, score)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![n, format!("p{n:02}"), format!("C:/p{n}"), alive, score],
+        )
+        .unwrap();
+        insert_file(&conn, &format!("C:/p{n}/f.md"), Some(n), alive);
+    }
+    let cutoff = ts - 3 * DAY;
+    let all = filex_core::projects::cards(&conn).unwrap();
+    let continue_ids: Vec<i64> = all.iter().take(6).map(|card| card.id).collect();
+    let expected_alive: Vec<i64> = all
+        .iter()
+        .filter(|card| !continue_ids.contains(&card.id) && card.last_alive >= cutoff)
+        .map(|card| card.id)
+        .collect();
+    let (continue_cards, alive, more) =
+        filex_core::projects::today_cards(&conn, 6, cutoff, 20).unwrap();
+    assert_eq!(
+        continue_cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<Vec<_>>(),
+        continue_ids
+    );
+    assert_eq!(
+        alive.iter().map(|card| card.id).collect::<Vec<_>>(),
+        expected_alive,
+        "the fallback finds the three alive projects behind twenty quiet high-score ones"
+    );
+    assert_eq!(more, 0);
+    assert_eq!(alive.len(), 3);
+    assert_eq!(alive[0].files, 1, "fallback cards still carry counts");
 }
 
 #[test]
@@ -209,7 +279,10 @@ fn today_changed_shows_each_path_once_newest_first() {
     let page = today::snapshot(&conn, ts + 10).unwrap();
     assert_eq!(page.changed_today.len(), 20, "twenty paths at most");
     assert_eq!(page.changed_today[0].path, "C:/p/f00.md");
-    assert_eq!(page.changed_today[0].kind, "delete", "the newest event wins");
+    assert_eq!(
+        page.changed_today[0].kind, "delete",
+        "the newest event wins"
+    );
     assert_eq!(page.changed_today[0].ts, ts + 5);
     assert_eq!(
         page.changed_today[0].project.as_deref(),
@@ -242,7 +315,9 @@ fn an_old_database_gets_the_today_indexes_on_open() {
     .unwrap();
     let count = |names: &str| -> i64 {
         conn.query_row(
-            &format!("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ({names})"),
+            &format!(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ({names})"
+            ),
             [],
             |r| r.get(0),
         )
@@ -308,7 +383,11 @@ fn wake_review_keeps_five_answers_a_week_and_shows_the_history() {
     assert_eq!(full.answered_this_week, 5);
     assert_eq!(full.remaining, 0);
     assert!(full.cards.is_empty(), "five answers fill the week");
-    assert_eq!(full.history.len(), 4, "kept, let go, kept, let go; a snooze is still open");
+    assert_eq!(
+        full.history.len(),
+        4,
+        "kept, let go, kept, let go; a snooze is still open"
+    );
 
     // A week later the two untouched cards come back.
     let later = wake::review(&conn, ts + 8 * DAY).unwrap();
@@ -337,12 +416,44 @@ fn rescue_lists_missing_files_no_copy_marks_and_the_five_cards() {
     let gone = insert_file(&conn, "C:/api/gone.md", Some(1), ts - 500);
     conn.execute("UPDATE files SET missing = 1 WHERE id = ?1", params![gone])
         .unwrap();
-    insert_event(&conn, ts - 400, "delete", "journal", Some(gone), Some(1), "C:/api/gone.md");
-    insert_event(&conn, ts - 50, "no_copy", "undo", None, None, "C:/api/lost.md");
+    insert_event(
+        &conn,
+        ts - 400,
+        "delete",
+        "journal",
+        Some(gone),
+        Some(1),
+        "C:/api/gone.md",
+    );
+    insert_event(
+        &conn,
+        ts - 50,
+        "no_copy",
+        "undo",
+        None,
+        None,
+        "C:/api/lost.md",
+    );
 
     let quiet = insert_file(&conn, "C:/api/quiet.md", None, ts - 40 * DAY);
-    insert_event(&conn, ts - 41 * DAY, "open", "test", Some(quiet), None, "C:/api/quiet.md");
-    insert_event(&conn, ts - 40 * DAY, "open", "test", Some(quiet), None, "C:/api/quiet.md");
+    insert_event(
+        &conn,
+        ts - 41 * DAY,
+        "open",
+        "test",
+        Some(quiet),
+        None,
+        "C:/api/quiet.md",
+    );
+    insert_event(
+        &conn,
+        ts - 40 * DAY,
+        "open",
+        "test",
+        Some(quiet),
+        None,
+        "C:/api/quiet.md",
+    );
     wake::enroll(&conn, ts).unwrap();
 
     let report = rescue::report(&conn, ts).unwrap();
@@ -353,7 +464,11 @@ fn rescue_lists_missing_files_no_copy_marks_and_the_five_cards() {
     assert_eq!(report.no_copy.len(), 1);
     assert_eq!(report.no_copy[0].path, "C:/api/lost.md");
     assert_eq!(report.no_copy[0].kind, "no_copy");
-    assert_eq!(report.next_cards.len(), 1, "the default answer for these five is Let go");
+    assert_eq!(
+        report.next_cards.len(),
+        1,
+        "the default answer for these five is Let go"
+    );
 }
 
 #[test]
@@ -379,21 +494,46 @@ fn a_lunch_gap_splits_a_session_and_confidence_marks_estimates() {
         );
     }
     // A 25 minute lunch (1,500 s), then the afternoon with a real open.
-    insert_event(&conn, 9_700, "open", "foreground", None, Some(1), "C:/api/f12.rs");
-    insert_event(&conn, 10_300, "write", "test", None, Some(1), "C:/api/f13.rs");
+    insert_event(
+        &conn,
+        9_700,
+        "open",
+        "foreground",
+        None,
+        Some(1),
+        "C:/api/f12.rs",
+    );
+    insert_event(
+        &conn,
+        10_300,
+        "write",
+        "test",
+        None,
+        Some(1),
+        "C:/api/f13.rs",
+    );
 
     let count = sessions::rebuild_default(&mut conn).unwrap();
-    assert_eq!(count, 2, "a 25 minute lunch is longer than the 20 minute gap");
+    assert_eq!(
+        count, 2,
+        "a 25 minute lunch is longer than the 20 minute gap"
+    );
 
     let list = sessions::recent(&conn, 10).unwrap();
     assert_eq!(list.len(), 2);
     let afternoon = &list[0];
     let morning = &list[1];
     assert_eq!(afternoon.start, 9_700);
-    assert_eq!(afternoon.confidence, 1.0, "a real foreground open is measured");
+    assert_eq!(
+        afternoon.confidence, 1.0,
+        "a real foreground open is measured"
+    );
     assert_eq!(morning.start, 1_000);
     assert_eq!(morning.end, 1_000 + 12 * 600);
-    assert_eq!(morning.confidence, 0.5, "writes alone are an estimated length");
+    assert_eq!(
+        morning.confidence, 0.5,
+        "writes alone are an estimated length"
+    );
 
     let view = filex_core::projects::view(&conn, 1).unwrap().unwrap();
     assert_eq!(view.sessions.len(), 2);
@@ -495,18 +635,26 @@ fn foreground_matches_the_longest_stem_and_keeps_opens_rare() {
             .is_none(),
         "the same file in the same process waits five minutes"
     );
-    assert!(foreground::record(&conn, 1_299, "Code", "notes.md - Notepad")
-        .unwrap()
-        .is_none());
-    assert!(foreground::record(&conn, 1_300, "Code", "notes.md - Notepad")
-        .unwrap()
-        .is_some());
-    assert!(foreground::record(&conn, 1_310, "Filex", "notes.md - Filex")
-        .unwrap()
-        .is_none());
-    assert!(foreground::record(&conn, 1_320, "notepad", "notes.md - Notepad")
-        .unwrap()
-        .is_some());
+    assert!(
+        foreground::record(&conn, 1_299, "Code", "notes.md - Notepad")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        foreground::record(&conn, 1_300, "Code", "notes.md - Notepad")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        foreground::record(&conn, 1_310, "Filex", "notes.md - Filex")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        foreground::record(&conn, 1_320, "notepad", "notes.md - Notepad")
+            .unwrap()
+            .is_some()
+    );
 
     let opens: i64 = conn
         .query_row(
@@ -539,14 +687,25 @@ fn the_clock_rebuilds_sessions_before_rank_and_wake() {
     let conn = db::open_memory().unwrap();
     let mut conn = conn;
     let ts = 2_000_000_000i64;
-    insert_event(&conn, ts - 300, "write", "test", None, Some(1), "C:/api/a.rs");
+    insert_event(
+        &conn,
+        ts - 300,
+        "write",
+        "test",
+        None,
+        Some(1),
+        "C:/api/a.rs",
+    );
     let ran = clock::run_due_mut(&mut conn, ts).unwrap();
     assert!(ran.iter().any(|job| job == "rank"));
     assert!(ran.iter().any(|job| job == "wake"));
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(count, 1, "the clock's rank and wake passes see fresh sessions");
+    assert_eq!(
+        count, 1,
+        "the clock's rank and wake passes see fresh sessions"
+    );
     let again = clock::run_due_mut(&mut conn, ts + 60).unwrap();
     assert!(again.is_empty(), "nothing runs twice in the same period");
 }

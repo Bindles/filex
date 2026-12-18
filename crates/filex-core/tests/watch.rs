@@ -25,7 +25,10 @@ fn record(fid: u64, parent: u64, name: &str, reason: u32, ts: i64) -> Record {
     Record {
         usn: 0,
         fid: FileRef { low: fid, high: 0 },
-        parent: FileRef { low: parent, high: 0 },
+        parent: FileRef {
+            low: parent,
+            high: 0,
+        },
         ts,
         reason,
         attributes: ARCHIVE,
@@ -66,6 +69,15 @@ fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
+fn live_count_matches(conn: &Connection) {
+    let direct = count(conn, "SELECT COUNT(*) FROM files WHERE missing = 0");
+    assert_eq!(
+        db::live_count(conn).unwrap(),
+        direct,
+        "the cached live count follows the rows"
+    );
+}
+
 #[test]
 fn a_copy_of_three_thousand_files_becomes_rows() {
     let (_dir, mut conn, root, data) = setup();
@@ -86,15 +98,8 @@ fn a_copy_of_three_thousand_files_becomes_rows() {
     }
 
     let mut lookup = root_lookup(&root);
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(5_000),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied =
+        watch::apply(&mut conn, 'C', 0x9c78, cursor(5_000), &records, &mut lookup).unwrap();
 
     assert_eq!(applied.records, 3_000);
     assert_eq!(applied.created, 3_000, "{applied:?}");
@@ -102,6 +107,11 @@ fn a_copy_of_three_thousand_files_becomes_rows() {
     assert_eq!(applied.outside, 0);
     assert_eq!(applied.unresolved, 0);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 3_000);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        3_000,
+        "watch moves the cached count"
+    );
     assert_eq!(
         count(
             &conn,
@@ -131,15 +141,7 @@ fn a_delete_of_five_hundred_files_marks_the_rows() {
         std::fs::write(root.join(&name), b"x").unwrap();
         records.push(record(10 + file, ROOT, &name, usn::REASON_FILE_CREATE, ts));
     }
-    watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(100),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    watch::apply(&mut conn, 'C', 0x9c78, cursor(100), &records, &mut lookup).unwrap();
 
     for file in 0..500u64 {
         std::fs::remove_file(root.join(format!("gone-{file:03}.txt"))).unwrap();
@@ -155,15 +157,7 @@ fn a_delete_of_five_hundred_files_marks_the_rows() {
             )
         })
         .collect();
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(200),
-        &deletes,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', 0x9c78, cursor(200), &deletes, &mut lookup).unwrap();
 
     assert_eq!(applied.deleted, 500, "{applied:?}");
     assert_eq!(applied.unresolved, 0, "{applied:?}");
@@ -188,6 +182,28 @@ fn a_delete_of_five_hundred_files_marks_the_rows() {
     );
     // Nothing is ever removed from the index by a journal delete.
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 500);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        0,
+        "deletes lower the cached count"
+    );
+
+    // A file created again revives its row, and the cached count moves with it.
+    std::fs::write(root.join("gone-000.txt"), b"back").unwrap();
+    let back = [record(
+        10,
+        ROOT,
+        "gone-000.txt",
+        usn::REASON_FILE_CREATE | usn::REASON_DATA_EXTEND,
+        ts + 2,
+    )];
+    watch::apply(&mut conn, 'C', 0x9c78, cursor(300), &back, &mut lookup).unwrap();
+    live_count_matches(&conn);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        1,
+        "one revived row counts once"
+    );
 }
 
 #[test]
@@ -229,15 +245,8 @@ fn a_rename_after_a_move_keeps_one_row() {
             ts,
         ),
     ];
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        serial,
-        cursor(1_000),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied =
+        watch::apply(&mut conn, 'C', serial, cursor(1_000), &records, &mut lookup).unwrap();
     assert_eq!(applied.events, 1, "{applied:?}");
     assert_eq!(applied.updated, 1, "{applied:?}");
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 1);
@@ -272,15 +281,8 @@ fn a_rename_after_a_move_keeps_one_row() {
             ts + 1,
         ),
     ];
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        serial,
-        cursor(2_000),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied =
+        watch::apply(&mut conn, 'C', serial, cursor(2_000), &records, &mut lookup).unwrap();
     assert_eq!(applied.updated, 1, "{applied:?}");
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 1);
 
@@ -316,15 +318,7 @@ fn a_write_without_a_name_is_found_by_its_number() {
         ts,
     )];
     let mut none = |_: &FileRef| None;
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        serial,
-        cursor(10),
-        &records,
-        &mut none,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', serial, cursor(10), &records, &mut none).unwrap();
 
     assert_eq!(applied.updated, 1, "{applied:?}");
     assert_eq!(applied.unresolved, 0, "{applied:?}");
@@ -359,15 +353,7 @@ fn a_burst_for_one_file_is_one_line() {
         })
         .collect();
     let mut lookup = root_lookup(&root);
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        serial,
-        cursor(50),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', serial, cursor(50), &records, &mut lookup).unwrap();
 
     assert_eq!(applied.records, 20);
     assert_eq!(applied.changes, 1);
@@ -464,7 +450,10 @@ fn a_gap_walks_the_folders_and_names_itself() {
         1,
         "the walk must see the file that arrived in the gap"
     );
-    assert_eq!(count(&conn, "SELECT COUNT(*) FROM events WHERE kind = 'gap'"), 1);
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM events WHERE kind = 'gap'"),
+        1
+    );
     let cursor = usn::load_cursor(&conn, 'C').unwrap().unwrap();
     assert_eq!(cursor.journal_id, 9);
     assert_eq!(cursor.next_usn, 9_000);
@@ -600,7 +589,10 @@ fn changes_with_no_name_get_one_line_per_five_minutes() {
     let second = watch::apply(&mut conn, 'C', 0x9c78, cursor(20), &records, &mut none).unwrap();
     assert_eq!(second.unresolved, 1, "{second:?}");
     assert_eq!(
-        count(&conn, "SELECT COUNT(*) FROM events WHERE kind = 'unresolved'"),
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM events WHERE kind = 'unresolved'"
+        ),
         1,
         "a second read inside five minutes adds no line"
     );
@@ -614,7 +606,10 @@ fn changes_with_no_name_get_one_line_per_five_minutes() {
     .unwrap();
     watch::apply(&mut conn, 'C', 0x9c78, cursor(30), &records, &mut none).unwrap();
     assert_eq!(
-        count(&conn, "SELECT COUNT(*) FROM events WHERE kind = 'unresolved'"),
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM events WHERE kind = 'unresolved'"
+        ),
         2
     );
     let text: String = conn
@@ -644,15 +639,7 @@ fn a_folder_rename_moves_the_rows_under_it() {
     records[1].attributes = DIRECTORY;
 
     let mut lookup = root_lookup(&root);
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(60),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', 0x9c78, cursor(60), &records, &mut lookup).unwrap();
 
     assert_eq!(applied.ignored, 1, "{applied:?}");
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM files"), 1);
@@ -684,15 +671,7 @@ fn a_folder_delete_marks_the_rows_under_it_missing() {
     )];
     records[0].attributes = DIRECTORY;
     let mut lookup = root_lookup(&root);
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(100),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', 0x9c78, cursor(100), &records, &mut lookup).unwrap();
 
     assert_eq!(applied.ignored, 1, "{applied:?}");
     assert_eq!(applied.events, 1, "{applied:?}");
@@ -711,6 +690,12 @@ fn a_folder_delete_marks_the_rows_under_it_missing() {
     assert_eq!(
         count(&conn, "SELECT COUNT(*) FROM files WHERE missing = 0"),
         1
+    );
+    live_count_matches(&conn);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        1,
+        "a folder delete lowers the cached count"
     );
 }
 
@@ -742,15 +727,7 @@ fn an_excluded_path_is_left_out_of_the_live_journal() {
         record(1002, ROOT, "keep.tmp", usn::REASON_FILE_CREATE, ts),
         record(1003, ROOT, "good.md", usn::REASON_FILE_CREATE, ts),
     ];
-    let applied = watch::apply(
-        &mut conn,
-        'C',
-        0x9c78,
-        cursor(100),
-        &records,
-        &mut lookup,
-    )
-    .unwrap();
+    let applied = watch::apply(&mut conn, 'C', 0x9c78, cursor(100), &records, &mut lookup).unwrap();
 
     assert_eq!(applied.ignored, 2, "{applied:?}");
     assert_eq!(applied.created, 1, "{applied:?}");
@@ -845,7 +822,9 @@ fn a_dirty_branch_is_rescanned_alone() {
         "{paths:?}"
     );
     assert!(
-        !paths.iter().any(|path| path.ends_with("one-other\\after.md")),
+        !paths
+            .iter()
+            .any(|path| path.ends_with("one-other\\after.md")),
         "the other branch is not walked: {paths:?}"
     );
     assert_eq!(

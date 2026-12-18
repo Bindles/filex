@@ -86,21 +86,19 @@ fn projects(conn: &Connection, pattern: Option<&str>, limit: usize) -> Result<Ve
     match pattern {
         Some(pattern) => {
             let mut stmt = conn.prepare(
-                "SELECT p.id, p.name, p.root, COALESCE(r.score, 0) AS score
+                "SELECT p.id, p.name, p.root, p.score
                  FROM projects p
-                 LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id
                  WHERE p.name LIKE ?1 ESCAPE '\\' OR p.root LIKE ?1 ESCAPE '\\'
-                 ORDER BY score DESC, p.name ASC LIMIT ?2",
+                 ORDER BY p.score DESC, p.name ASC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![pattern, limit as i64], map)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         }
         None => {
             let mut stmt = conn.prepare(
-                "SELECT p.id, p.name, p.root, COALESCE(r.score, 0) AS score
+                "SELECT p.id, p.name, p.root, p.score
                  FROM projects p
-                 LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id
-                 ORDER BY score DESC, p.name ASC LIMIT ?1",
+                 ORDER BY p.score DESC, p.name ASC LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![limit as i64], map)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

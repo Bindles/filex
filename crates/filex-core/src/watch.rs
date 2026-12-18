@@ -64,7 +64,11 @@ impl Change {
             fid: record.fid,
             parent: record.parent,
             old_parent: if old { Some(record.parent) } else { None },
-            name: if old { String::new() } else { record.name.clone() },
+            name: if old {
+                String::new()
+            } else {
+                record.name.clone()
+            },
             old_name: if old { Some(record.name.clone()) } else { None },
             attributes: record.attributes,
             reason: record.reason,
@@ -117,8 +121,7 @@ impl Ring {
             None
         };
         self.order.push_back(record.fid);
-        self.pending
-            .insert(record.fid, Change::from_record(record));
+        self.pending.insert(record.fid, Change::from_record(record));
         evicted
     }
 
@@ -228,9 +231,8 @@ impl Scope {
             return false;
         };
         let rest = path.get(root.len()..).unwrap_or("");
-        rest.split('\\').any(|part| {
-            !part.is_empty() && (part.starts_with('.') || index::skip_dir(part))
-        })
+        rest.split('\\')
+            .any(|part| !part.is_empty() && (part.starts_with('.') || index::skip_dir(part)))
     }
 }
 
@@ -441,6 +443,12 @@ fn repair_under(conn: &Connection, dir: &str) -> Result<usize> {
         let Some(fid) = fsid::file_id(entry.path()) else {
             continue;
         };
+        let was_missing: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM files
+             WHERE fid = ?1 AND path <> ?2 AND missing <> 0",
+            params![&fid, &path],
+            |row| row.get(0),
+        )?;
         let updated = conn.execute(
             "UPDATE files SET path = ?1, missing = 0, last_seen = ?2
              WHERE fid = ?3 AND path <> ?1",
@@ -448,6 +456,9 @@ fn repair_under(conn: &Connection, dir: &str) -> Result<usize> {
         )?;
         if updated == 0 {
             continue;
+        }
+        if was_missing > 0 {
+            crate::db::adjust_live(conn, was_missing)?;
         }
         fixed += 1;
         let id: Option<i64> = conn
@@ -516,8 +527,7 @@ fn apply_change(
 ) -> Result<()> {
     stats.changes += 1;
     let fid_text = change.fid.fid(serial);
-    let renaming =
-        change.reason & (usn::REASON_RENAME_OLD_NAME | usn::REASON_RENAME_NEW_NAME) != 0;
+    let renaming = change.reason & (usn::REASON_RENAME_OLD_NAME | usn::REASON_RENAME_NEW_NAME) != 0;
     let deleting = change.reason & usn::REASON_FILE_DELETE != 0;
 
     let to = locate(
@@ -564,11 +574,12 @@ fn apply_change(
             if let Some(path) = to.as_deref() {
                 if scope.holds(path) && !scope.skip(path) {
                     let prefix = format!("{}\\", path.trim_end_matches('\\'));
-                    conn.execute(
+                    let hidden = conn.execute(
                         "UPDATE files SET missing = 1
                          WHERE missing = 0 AND lower(substr(path, 1, ?1)) = lower(?2)",
                         params![prefix.chars().count() as i64, &prefix],
                     )?;
+                    crate::db::adjust_live(conn, -(hidden as i64))?;
                     index::add_event(
                         conn,
                         ts,
@@ -671,10 +682,7 @@ fn apply_change(
     };
     let known = row_of(conn, &fid_text, &path)?;
     let in_scope = scope.holds(&path)
-        || from
-            .as_deref()
-            .map(|old| scope.holds(old))
-            .unwrap_or(false)
+        || from.as_deref().map(|old| scope.holds(old)).unwrap_or(false)
         || known.is_some();
     if !in_scope {
         stats.outside += 1;
@@ -725,6 +733,9 @@ fn apply_change(
                 "UPDATE files SET missing = 1, last_seen = ?1 WHERE id = ?2",
                 params![now(), row.id],
             )?;
+            if row.missing == 0 {
+                crate::db::adjust_live(conn, -1)?;
+            }
             event_path = row.path.clone();
         }
         index::add_event(
@@ -769,6 +780,9 @@ fn apply_change(
                  project_id = ?6, missing = 0, last_seen = ?7 WHERE id = ?8",
                 params![&path, &fid_text, size, mtime, &ext, project, now(), row.id],
             )?;
+            if row.missing != 0 {
+                crate::db::adjust_live(conn, 1)?;
+            }
             stats.updated += 1;
         }
         None => {
@@ -779,6 +793,7 @@ fn apply_change(
                 params![&fid_text, &path, size, mtime, &ext, project, now()],
                 |row| row.get(0),
             )?;
+            crate::db::adjust_live(conn, 1)?;
             file_id = Some(id);
             stats.created += 1;
         }
@@ -824,7 +839,9 @@ pub fn apply_batch(
     lookup: &mut dyn FnMut(&FileRef) -> Option<String>,
     cache: &mut PathCache,
 ) -> Result<Applied> {
-    apply_batch_inner(conn, volume, serial, cursor, records, lookup, cache, true, "journal")
+    apply_batch_inner(
+        conn, volume, serial, cursor, records, lookup, cache, true, "journal",
+    )
 }
 
 /// Applies changes from a fallback watcher. It writes rows and lines, and it
@@ -885,29 +902,13 @@ fn apply_batch_inner(
         stats.records += 1;
         if let Some(change) = ring.push(record) {
             apply_change(
-                &tx,
-                &scope,
-                &catalogue,
-                cache,
-                lookup,
-                serial,
-                source,
-                &change,
-                &mut stats,
+                &tx, &scope, &catalogue, cache, lookup, serial, source, &change, &mut stats,
             )?;
         }
     }
     for change in ring.drain() {
         apply_change(
-            &tx,
-            &scope,
-            &catalogue,
-            cache,
-            lookup,
-            serial,
-            source,
-            &change,
-            &mut stats,
+            &tx, &scope, &catalogue, cache, lookup, serial, source, &change, &mut stats,
         )?;
     }
 
@@ -980,7 +981,9 @@ impl Gap {
             Gap::Wrapped => "the journal wrapped and its oldest records are gone",
             Gap::Recreated => "the journal was recreated and the stored place means nothing",
             Gap::Backwards => "the stored place is past the end of the journal",
-            Gap::LongAbsence => "the app was closed for more than three days; walked every watched folder",
+            Gap::LongAbsence => {
+                "the app was closed for more than three days; walked every watched folder"
+            }
         }
     }
 }
@@ -1275,7 +1278,9 @@ pub fn follow_fallback(
                 // files inside them still get a path.
                 if let Some(parent) = dirs.get(&record.parent).cloned() {
                     let full = format!("{}\\{}", parent.trim_end_matches('\\'), record.name);
-                    let live = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
+                    let live = std::fs::metadata(&full)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false);
                     let known = dirs.values().any(|path| path.eq_ignore_ascii_case(&full));
                     if live || known {
                         record.attributes |= FILE_ATTRIBUTE_DIRECTORY;
@@ -1365,15 +1370,7 @@ pub fn catch_up(
             }
         }
         Start::Forward { from } => {
-            let applied = apply_from(
-                conn,
-                reader,
-                volume,
-                serial,
-                from,
-                data.next_usn,
-                |_| {},
-            )?;
+            let applied = apply_from(conn, reader, volume, serial, from, data.next_usn, |_| {})?;
             if applied.records > 0 || applied.events > 0 {
                 let text = format!(
                     "catch-up: stored USN, read forward from {from}; {} records, {} events, cursor at {}",
@@ -1561,7 +1558,9 @@ pub fn follow(
                 let chunk = reader.chunk(from, wait_ms, |view| records.push(view.owned()))?;
                 let Some(chunk) = chunk else { continue };
                 if chunk.records == 0 {
-                    bail!("the journal gave an unreadable record at {from}; the cursor stays there");
+                    bail!(
+                        "the journal gave an unreadable record at {from}; the cursor stays there"
+                    );
                 }
                 let next = if chunk.skipped > 0 {
                     chunk.last_usn

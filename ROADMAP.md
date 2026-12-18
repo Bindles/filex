@@ -21,7 +21,7 @@ Where the code stands today, so the plan starts from the truth:
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
 | CLI `filexd` | built: 37 commands, including scan [--mft], check, catchup, today, rescue, wake --history, clock, pause, points, undo, palette, apps, collections, duplicates, crash-note, update, export, import, setup, crash-probe |
 | GPUI window | built: six screens, resizable sidebar, palette, pull-to-Inbox; cold start 292–300 ms on the 100,000-file bench index and 295–301 ms empty (16 Dec startup profile; 199–272 ms quiet in W4) |
-| Tests | 125, all pass: 111 core, 6 gpui-panes, 2 app, 1 crash test, 5 CLI error-path tests |
+| Tests | 129, all pass: 115 core, 6 gpui-panes, 2 app, 1 crash test, 5 CLI error-path tests |
 | Live watcher | built: `filexd watch`, journal into rows and ledger; 0 lost in 4,000-file bench |
 | Open events and real session length | built (W10): foreground window watcher, 15 s tick; estimated length marked as estimated |
 | Tray, global hotkey, single instance | built: tray icon Open, Pause, Resume, Quit; Ctrl+Shift+Space, Ctrl+Shift+P, Ctrl+Shift+R; one instance |
@@ -32,13 +32,13 @@ Where the code stands today, so the plan starts from the truth:
 | Undo in the UI | built (W6): Undo control and Ctrl+Z cover every ledger line (Recycle Bin → snapshot → `no copy` mark) |
 | Catch-up after downtime | built: four named paths (forward, wrapped, recreated, long absence) and a nightly disk-versus-index report that fixes nothing |
 | Scheduler for hourly and nightly jobs | built (W5 thread, W10–W12 jobs): rank hourly, Wake weekly, nightly check and prune, below normal priority |
-| Speed guard | built: `make`, `scan`, `scan --mft`, `search`, `watch`, `timeline`, `rank`, `gate` — 12 checks, 0 failed on 16 Dec 2026; three clean runs on 18 Dec also pass 12 of 12 (scan 3.77–3.85 s cold / 0.87–1.04 s warm, search p50 0.57–0.58 / p95 0.73–0.79 ms, timeline p95 0.184–0.194 ms, watch 1.2–1.3 ms, binary 10.26 MB) |
-| Scale tools | 1,000,000 files / 20,000 projects re-run 16 Dec with the new scanner: cold 74.1–75.4 s (1.2–1.3 min), warm 14.7–16.7 s over two runs (before the speed pass: 553.4 s cold, 142.2 s warm); 1,000,000 added, 0 missing; see PERF.md for the scale comparison; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts; 100,000 files scan 4.36–4.53 s cold and 0.96–0.97 s warm over the latest three clean release gate runs on 16 Dec on the rank build (nineteen runs total; three on this build under outside load 9.13–28.82 s / 2.91–8.61 s; earlier runs 3.78–15.26 s cold); 1M search, rank and app run 16 Dec: after the bounded walk and match-list path, search p50 0.58 ms / p95 0.84 ms on the 500-query word set and 30-query p95 0.72 ms meet the 100k budgets (first A/B: 0.56 / 0.73 ms and 0.92 ms; before: 98.23 / 179.94 ms and 49.22 ms; earlier slower session 97.73 / 292.18 ms and 59.48 ms); edge queries at 1M range 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831 ms; earlier 34,064 ms; 100k rank 489–504 ms against 622.6–662.7 ms old in final three pairs); app cold 400–427 ms, warm 267–281 ms, working set 81–112 MB after the Today Alive cap cut it from 746–763 MB (app numbers from the Today-cap build); 18 Dec update: rebuilt 1M index on the final build — scan 87.67 s cold / 15.21 s warm, search p50 0.59–0.60 / p95 0.70–0.71 ms, 30-query p95 0.83 ms, rank 4,272.9 ms for 1,020,000 rows, edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms), Timeline 200 pages of 200 rows over 1M events p95 1.671 ms with 0 duplicates; app cold start 199–218 ms (meets 300 ms), warm open 183–185 ms (misses 100 / 40 ms), window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over), Today load 22 ms (was 55 ms), 125 tests pass; see PERF.md |
+| Speed guard | built: `make`, `scan`, `scan --mft`, `search`, `watch`, `timeline`, `rank`, `gate` — 12 checks, 0 failed on 16 Dec 2026; three clean morning runs on 18 Dec pass 12 of 12 (scan 3.77–3.85 s cold / 0.87–1.04 s warm, search p50 0.57–0.58 / p95 0.73–0.79 ms, timeline p95 0.184–0.194 ms, watch 1.2–1.3 ms, binary 10.26 MB); three loaded final-build runs also pass 12 of 12 (scan 4.37–10.21 s cold / 1.57–2.03 s warm, search p50 0.57–1.10 / p95 0.64–2.00 ms, timeline p95 0.321–1.605 ms, watch 2.1–3.1 ms, binary 10.28 MB) |
+| Scale tools | 1,000,000 files / 20,000 projects re-run 16 Dec with the new scanner: cold 74.1–75.4 s (1.2–1.3 min), warm 14.7–16.7 s over two runs (before the speed pass: 553.4 s cold, 142.2 s warm); 1,000,000 added, 0 missing; see PERF.md for the scale comparison; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts; 100,000 files scan 4.36–4.53 s cold and 0.96–0.97 s warm over the latest three clean release gate runs on 16 Dec on the rank build (nineteen runs total; three on this build under outside load 9.13–28.82 s / 2.91–8.61 s; earlier runs 3.78–15.26 s cold); 1M search, rank and app run 16 Dec: after the bounded walk and match-list path, search p50 0.58 ms / p95 0.84 ms on the 500-query word set and 30-query p95 0.72 ms meet the 100k budgets (first A/B: 0.56 / 0.73 ms and 0.92 ms; before: 98.23 / 179.94 ms and 49.22 ms; earlier slower session 97.73 / 292.18 ms and 59.48 ms); edge queries at 1M range 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831 ms; earlier 34,064 ms; 100k rank 489–504 ms against 622.6–662.7 ms old in final three pairs); app cold 400–427 ms, warm 267–281 ms, working set 81–112 MB after the Today Alive cap cut it from 746–763 MB (app numbers from the Today-cap build); 18 Dec update: rebuilt 1M index on the final build — scan 87.67 s cold / 15.21 s warm, search p50 0.59–0.60 / p95 0.70–0.71 ms, 30-query p95 0.83 ms, rank 4,272.9 ms for 1,020,000 rows, edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms), Timeline 200 pages of 200 rows over 1M events p95 1.671 ms with 0 duplicates; app cold start 199–218 ms (meets 300 ms), warm open 183–185 ms (misses 100 / 40 ms), window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over), Today load 22 ms (was 55 ms), 125 tests pass; 18 Dec follow-up: cached live file count, project score cache with `projects_today`/`projects_alive` indexes, and overlapped warm read — fresh 1M index on the final build under 2–2.8x outside load: scan 188.21 s cold / 29.97 s warm (morning prior build 68.46 / 14.79 s), search p50 0.60 / p95 0.69 ms, 30-query 30 of 30 with p95 0.66 ms, rank 8,254.1 ms (4,275.9 ms in the morning), Timeline p95 1.672 ms with 0 duplicates; app load 2–5 ms (was 33–40), Today read 2–9 ms (was 16–27), warm open still misses (morning probes 117–296 ms; same-state A/B old 380–384 → new 256–284 ms; loaded final probes 263–388 ms plus one 1,262 ms stall), window memory 67.5–84.8 MB in the final six probes (0 of 12 over 90; earlier same-build probes 90.2–94.9 MB), cold 162–234 ms earlier and 199–442 ms in the loaded final six (two over 300); three loaded gates pass 12 of 12, binary 10.28 MB, 129 tests pass; see PERF.md |
 | Snapshots budget and restore preview | built early (W13): 2% of the volume capped at 20 GB, oldest-first prune, 7-day keep, `no_copy` ledger line, restore preview, nightly prune on the clock; tested with a tiny budget, not on a full disk |
 | Apps, collections, duplicates | built (W14–W15): `apps` table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; live collections and duplicate groups in core, CLI and app palette overlays (Collections, Duplicates); the duplicate view is capped at 50 groups × 8 paths, and 10,000 rows at 60 fps is not measured |
 | First-run, crash note, update check, backup | built (W16–W17, W23): Welcome panel and `filexd setup`; local crash note with Copy button; opt-in manifest check with SHA-256 and Authenticode, no network; `export` / `import` one-file backup; error paths covered by 13 tests and a headless app run (locked, read-only, simulated full and corrupt index, missing folder and volume; a real full disk and a real network share were not run); MSI source present, not built or signed |
 | Search why, writer confidence, keys sheet, About speed | built (W18, W20–W21, W26): `rank::explain` line on every hit; majority writer and confidence in the project view; `?` keys sheet; About speed panel; 30-query synthetic set passes 30 of 30 (p95 0.83 ms at 1M) |
-| Timeline | built (W7): keyset pages, 0.184–0.194 ms p95 for 200-event pages over 100,000 events in the three clean gates on 18 Dec; 1.671 ms p95 for 200 pages of 200 rows over 1,000,000 events, 0 duplicates; the app uses 400-event pages; scroll frames not measured |
+| Timeline | built (W7): keyset pages, 0.184–0.194 ms p95 for 200-event pages over 100,000 events in the morning clean gates on 18 Dec, 0.321–1.605 ms p95 in the three loaded final-build gates; 1.672 ms p95 for 200 pages of 200 rows over 1,000,000 events, 0 duplicates; the app uses 400-event pages; scroll frames not measured |
 
 ---
 
@@ -361,8 +361,8 @@ Built early with W11–W12.
 #### W22 — 10–16 May · 18 H · the hard machines
 - [ ] Two-hour battery test, window open and tray only. Report the drain as a percentage. Not run: needs a battery-powered machine. (6 H)
 - [ ] 4 GB RAM laptop, 1366×768 screen, 200% scaling. Not run: no second machine. (6 H)
-- [x] 1,000,000 file machine, if one can be borrowed or made. The 1M corpus was made and scanned (74.1–75.4 s cold, 14.7–16.7 s warm with the new scanner; 16 Dec re-runs: 216.15 s / 35.84 s and 170.81 s / 32.26 s) and search, rank and the app were run on it on 16 Dec: after the bounded walk and match-list path search is p50 0.58 / p95 0.84 ms and the 30-query p95 0.72 ms on the final build (first A/B 0.56 / 0.73 ms and 0.92 ms), inside their 100k budgets on the 500-query word set (before: 98.23 / 179.94 ms and 49.22 ms on the same index; 97.73 / 292.18 ms and 59.48 ms in the earlier slower session); edge queries at 1M are 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831–34,064 ms); app cold 400–427 ms, warm 267–281 ms and working set 81–112 MB after the Today Alive cap (before: 746–763 MB on 19,994 cards; measured on the Today-cap build). Timeline on 1M not run. 18 Dec 2026, rebuilt on the final build: scan 87.67 s cold / 15.21 s warm; search p50 0.59–0.60 / p95 0.70–0.71 ms; 30-query p95 0.83 ms; edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms); rank 4,272.9 ms; Timeline 200 pages of 200 rows p95 1.671 ms, 0 duplicates; app cold 199–218 ms (meets 300 ms), warm 183–185 ms, memory 79.9–101.6 MB. See `PERF.md`. (6 H)
-- Check: every budget holds on every machine tried **not met on 1M: warm open and window memory miss on this PC (cold start passes 199–218 ms); battery and 4 GB laptop not run**.
+- [x] 1,000,000 file machine, if one can be borrowed or made. The 1M corpus was made and scanned (74.1–75.4 s cold, 14.7–16.7 s warm with the new scanner; 16 Dec re-runs: 216.15 s / 35.84 s and 170.81 s / 32.26 s) and search, rank and the app were run on it on 16 Dec: after the bounded walk and match-list path search is p50 0.58 / p95 0.84 ms and the 30-query p95 0.72 ms on the final build (first A/B 0.56 / 0.73 ms and 0.92 ms), inside their 100k budgets on the 500-query word set (before: 98.23 / 179.94 ms and 49.22 ms on the same index; 97.73 / 292.18 ms and 59.48 ms in the earlier slower session); edge queries at 1M are 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831–34,064 ms); app cold 400–427 ms, warm 267–281 ms and working set 81–112 MB after the Today Alive cap (before: 746–763 MB on 19,994 cards; measured on the Today-cap build). Timeline on 1M not run. 18 Dec 2026, rebuilt on the final build: scan 87.67 s cold / 15.21 s warm; search p50 0.59–0.60 / p95 0.70–0.71 ms; 30-query p95 0.83 ms; edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms); rank 4,272.9 ms; Timeline 200 pages of 200 rows p95 1.671 ms, 0 duplicates; app cold 199–218 ms (meets 300 ms), warm 183–185 ms, memory 79.9–101.6 MB. Follow-up 18 Dec: fresh final-build index scan 188.21 / 29.97 s under 2–2.8x load, search p50 0.60 / p95 0.69 ms, 30-query p95 0.66 ms, rank 8,254.1 ms (4,275.9 ms morning), Timeline p95 1.672 ms; app load 2–5 ms, Today read 2–9 ms, memory 67.5–84.8 MB in final six probes (earlier same-build 90.2–94.9 MB), warm open still misses (117–296 ms morning; 256–284 vs old 380–384 ms same-state A/B; 263–388 ms plus one 1,262 ms stall final loaded probes), cold 162–234 ms earlier / 199–442 ms loaded final six. See `PERF.md`. (6 H)
+- Check: every budget holds on every machine tried **not met on 1M: warm open and window memory still miss in some runs on this PC after the 18 Dec follow-up (warm 117–296 ms morning, 256–284 vs old 380–384 ms same-state A/B against 100 / 40; memory 67.5–84.8 MB final six probes but earlier same-build up to 94.9 MB against 90; cold 162–234 ms earlier, 199–442 ms loaded final six with two over 300); battery and 4 GB laptop not run**.
 
 #### W23 — 17–23 May · 20 H · hardening — in progress
 - [ ] Full gate on two machines, cold and warm. Not run: one machine. (5 H)
@@ -383,10 +383,10 @@ Not done: needs ten people for two weeks.
 - Check: no new feature added this week. Only fixes.
 
 #### W26 — 7–13 Jun · 16 H · 1.0 — in progress
-- [ ] Re-measure every budget on the release build, cold and warm, three runs each. Partly done 16 Dec: nineteen release gate runs, 12 checks pass each; the latest three clean on the rank build (100,000 files: 4.36–4.53 s cold / 0.96–0.97 s warm; search p50 0.63–0.64 ms / p95 0.90–0.94 ms; timeline p95 0.159–0.218 ms; watch 0 lost, 1.5–1.7 ms; binary 10.25 MB); three earlier on that build under outside load also passed 12 of 12; earlier thirteen clean: scan 4.22–15.26 s cold / 1.02–2.57 s warm, search 0.48–1.20 / 0.82–7.69 ms after the bounded walk (0.78–1.08 / 1.41–1.74 ms previous final binary) and 4.67–9.58 / 8.12–30.01 ms before it; rank 100k 489–504 ms against 622.6–662.7 ms old (1M not re-run). On the 1M index, cold start, warm open and window memory miss; search and the 30-query p95 meet on the 500-query word set (final build 0.58 / 0.84 ms; 30-query p95 0.72 ms; first A/B 0.56 / 0.73 ms and 0.92 ms) after the bounded walk and match-list path, while an underscore phrase of two common words takes 51.46 ms (4,124 matches, over 50 ms); see `PERF.md`. Start and memory on 100k are from the startup profile and W4, journal from W1, CPU not measured; a second machine is still not run. 18 Dec 2026: three clean 100k gates pass 12 of 12 (scan 3.77–3.85 s cold / 0.87–1.04 s warm; search p50 0.57–0.58 / p95 0.73–0.79 ms; timeline p95 0.184–0.194 ms; watch 0 lost, 1.2–1.3 ms; binary 10.26 MB); rebuilt 1M index measured (scan 87.67 / 15.21 s; search p50 0.59–0.60 / p95 0.70–0.71 ms; 30-query p95 0.83 ms; rank 4.27 s; Timeline p95 1.671 ms; `flint_cloud` 37.16–37.58 ms, one loaded run 68.51 ms; app cold 199–218 ms, warm 183–185 ms, memory 79.9–101.6 MB in 3 runs). Still open: second machine, CPU and battery. (5 H)
+- [ ] Re-measure every budget on the release build, cold and warm, three runs each. Partly done 16 Dec: nineteen release gate runs, 12 checks pass each; the latest three clean on the rank build (100,000 files: 4.36–4.53 s cold / 0.96–0.97 s warm; search p50 0.63–0.64 ms / p95 0.90–0.94 ms; timeline p95 0.159–0.218 ms; watch 0 lost, 1.5–1.7 ms; binary 10.25 MB); three earlier on that build under outside load also passed 12 of 12; earlier thirteen clean: scan 4.22–15.26 s cold / 1.02–2.57 s warm, search 0.48–1.20 / 0.82–7.69 ms after the bounded walk (0.78–1.08 / 1.41–1.74 ms previous final binary) and 4.67–9.58 / 8.12–30.01 ms before it; rank 100k 489–504 ms against 622.6–662.7 ms old (1M not re-run). On the 1M index, cold start, warm open and window memory miss; search and the 30-query p95 meet on the 500-query word set (final build 0.58 / 0.84 ms; 30-query p95 0.72 ms; first A/B 0.56 / 0.73 ms and 0.92 ms) after the bounded walk and match-list path, while an underscore phrase of two common words takes 51.46 ms (4,124 matches, over 50 ms); see `PERF.md`. Start and memory on 100k are from the startup profile and W4, journal from W1, CPU not measured; a second machine is still not run. 18 Dec 2026: three clean 100k gates pass 12 of 12 (scan 3.77–3.85 s cold / 0.87–1.04 s warm; search p50 0.57–0.58 / p95 0.73–0.79 ms; timeline p95 0.184–0.194 ms; watch 0 lost, 1.2–1.3 ms; binary 10.26 MB); rebuilt 1M index measured (scan 87.67 / 15.21 s; search p50 0.59–0.60 / p95 0.70–0.71 ms; 30-query p95 0.83 ms; rank 4.27 s; Timeline p95 1.671 ms; `flint_cloud` 37.16–37.58 ms, one loaded run 68.51 ms; app cold 199–218 ms, warm 183–185 ms, memory 79.9–101.6 MB in 3 runs). 18 Dec follow-up on the final build: three loaded gates pass 12 of 12 (scan 4.37–10.21 s cold / 1.57–2.03 s warm; search p50 0.57–1.10 / p95 0.64–2.00 ms; timeline p95 0.321–1.605 ms; watch 2.1–3.1 ms; binary 10.28 MB); fresh 1M index scan 188.21 / 29.97 s under 2–2.8x load, search p50 0.60 / p95 0.69 ms, 30-query p95 0.66 ms, rank 8,254.1 ms, Timeline p95 1.672 ms, 0 duplicates; app load 2–5 ms, Today read 2–9 ms, memory 67.5–84.8 MB in the final six probes (earlier same-build probes 90.2–94.9 MB), warm open still misses (117–296 ms morning; 256–284 vs old 380–384 ms same-state A/B; 263–388 ms plus one 1,262 ms stall final loaded probes), cold 162–234 ms earlier / 199–442 ms loaded final six. 129 tests pass. Still open: second machine, CPU and battery. (5 H)
 - [x] A small "about speed" panel in the app: this app uses X MB, opens in Y ms. Palette action About speed shows version, working set MB, open ms and the no-network line. (4 H)
 - [ ] Tag, sign, publish. Site with one screenshot and one sentence. Not done: no signing certificate, no release tag. (7 H)
-- **Gate 6 (13 Jun):** every number in `bench/budgets.toml` met on two machines **not met: one machine (nineteen release gate runs on 16 Dec and three clean runs on 18 Dec on this PC pass 12 of 12 each; on the rebuilt 1M index on 18 Dec cold start passes at 199–218 ms, while warm open is 183–185 ms and window memory 79.9–101.6 MB against 90 MB; search and the 30-query p95 meet on the 500-query word set after the bounded walk and match-list path, with `flint_cloud` at 37.16–37.58 ms in clean runs and 68.51 ms in one loaded run; start, memory, journal and CPU were not re-run three times)** · beta fixes in **not done** · install to first result under 60 s **not measured** · clean uninstall **not done** · no telemetry **met by code**.
+- **Gate 6 (13 Jun):** every number in `bench/budgets.toml` met on two machines **not met: one machine (nineteen release gate runs on 16 Dec and three clean runs on 18 Dec on this PC pass 12 of 12 each; on the fresh final-build 1M index on 18 Dec search and the 30-query p95 meet (p50 0.60 / p95 0.69 ms; 30-query p95 0.66 ms) and Timeline is p95 1.672 ms with 0 duplicates, while warm open still misses (117–296 ms morning; same-state A/B old 380–384 → new 256–284 ms; loaded final probes 263–388 ms plus one 1,262 ms stall) and window memory was 67.5–84.8 MB in the final six probes but earlier same-build probes reached 94.9 MB against 90 MB; cold start was 162–234 ms in earlier final-build probes and 199–442 ms in the loaded final six (two over 300 ms); `flint_cloud` was 40.60 ms on the loaded final 1M run; start, memory, journal and CPU were not re-run three times on a quiet PC)** · beta fixes in **not done** · install to first result under 60 s **not measured** · clean uninstall **not done** · no telemetry **met by code**.
 
 ---
 
@@ -463,11 +463,13 @@ The product is not "a fast file app". It is a promise: **if a thing goes away, F
 ## 10. 1.0 work queue and handoff — 16 December 2026
 
 This section is the starting point for the next person or agent. The code is
-feature-complete through W24, with 125 tests passing and three clean release
-gate runs on 18 Dec passing 12 checks each (nineteen on 16 Dec also passed).
-The 1M index was rebuilt and re-measured on the current build on 18 Dec. What
-remains for 1.0 is evidence, packaging and two measured app misses (warm open
-and window memory). It is not new screens.
+feature-complete through W24, with 129 tests passing and three release gate
+runs on the final 18 Dec build passing 12 checks each under outside load
+(nineteen on 16 Dec also passed). The 1M index was rebuilt and re-measured on
+the final build on 18 Dec, including a follow-up pass that cached the live
+file count, added a project score index for Today and overlapped the warm
+read. What remains for 1.0 is evidence, packaging and two recorded app misses
+(warm open and window memory). It is not new screens.
 
 ### What is already true
 
@@ -475,24 +477,34 @@ and window memory). It is not new screens.
   fallback watcher, catchup, snapshots, Wake, Rank, search, Inbox, Timeline,
   Projects, apps, collections, duplicates, export/import and error paths are
   built and tested. See the table at the top of this file and `README.md`.
-- `cargo test --workspace` passes 125 tests (111 core, 6 gpui-panes, 2 app,
+- `cargo test --workspace` passes 129 tests (115 core, 6 gpui-panes, 2 app,
   1 crash, 5 CLI).
 - `./target/release/filex-bench.exe gate` passes 12 of 12 checks on the 100k
-  index; latest clean three runs on 18 Dec: scan 3.85 / 3.77 / 3.78 s cold and
+  index; three gate runs on the final 18 Dec build under outside load: scan
+  10.21 / 4.37 / 6.13 s cold and 1.57 / 1.63 / 2.03 s warm, search p50 1.02 /
+  0.57 / 1.10 ms and p95 2.00 / 0.64 / 1.70 ms, watch 0 lost and 0 deleted,
+  2.1–3.1 ms to ledger, timeline p95 1.605 / 0.500 / 0.321 ms, binary 10.28 MB.
+  The morning clean gates on the prior build: scan 3.85 / 3.77 / 3.78 s cold and
   0.87 / 1.04 / 0.92 s warm, search p50 0.57–0.58 ms / p95 0.73–0.79 ms, watch
-  0 lost and 0 deleted, 1.2–1.3 ms to ledger, timeline p95 0.184–0.194 ms,
-  binary 10.26 MB. Loaded runs also passed 12 of 12 with slower numbers.
-- Rebuilt 1M index (20,000 projects, final build, 18 Dec): scan 87.67 s cold /
-  15.21 s warm (1,000,000 added, 0 missing), search 500 queries p50 0.59–0.60 /
-  p95 0.70–0.71 ms, 30-query p95 0.83 ms (30 of 30), rank 4,272.9 ms for
-  1,020,000 rows, edge `flint_cloud` 37.16–37.58 ms in clean runs (one loaded
-  run 68.51 ms), Timeline 200 pages of 200 rows over 1M events p95 1.671 ms
-  with 0 duplicates. Today load is 22 ms (was 55 ms). App cold start 199–218
-  ms (meets the 300 ms budget), warm open 183–185 ms (misses 100 / 40 ms),
-  window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over). Earlier
-  1M readings: scan 170.81 / 32.26 s, search p50 0.58 / p95 0.84 ms, rank
-  10.04 s A/B (11.70 s warm rerun), app cold 400–427 ms, warm 267–281 ms,
-  memory 81–112 MB. See `PERF.md`.
+  1.2–1.3 ms, timeline p95 0.184–0.194 ms, binary 10.26 MB.
+- Fresh 1M index (20,000 projects, final build, 18 Dec follow-up), measured
+  while the PC ran 2–2.8x slower than in the morning: scan 188.21 s cold /
+  29.97 s warm (1,000,000 added, 0 missing; morning prior build 68.46 /
+  14.79 s), search 500 queries p50 0.60 / p95 0.69 ms, 30-query p95 0.66 ms (30
+  of 30), rank 8,254.1 ms for 1,020,000 rows (morning 4,275.9 ms), edge
+  `flint_cloud` 40.60 ms on the loaded run (37.16–37.58 ms clean earlier),
+  Timeline 200 pages of 200 rows over 1M events p50 1.030 / p95 1.672 ms with 0
+  duplicates. In the app, row load is 2–5 ms (was 33–40 ms) and Today read is
+  2–9 ms (was 16–27 ms after `last_alive`, 53–55 ms before). Final six probes:
+  window memory 67.5–84.8 MB (0 of 12 readings over 90 MB), but earlier
+  same-build probes reached 90.2–94.9 MB against 90 MB; cold 199–442 ms under
+  load (two over 300; earlier final-build probes 162–234 ms); warm open still
+  misses 100 / 40 ms (morning probes 117–296 ms; same-state A/B old 380–384 →
+  new 256–284 ms; loaded final probes 263–388 ms plus one 1,262 ms stall).
+  Earlier 18 Dec readings (prior build): scan 87.67 / 15.21 s, search p50
+  0.59–0.60 / p95 0.70–0.71 ms, rank 4,272.9 ms, Timeline p95 1.671 ms, Today
+  load 22 ms, cold 199–218 ms, warm 183–185 ms, memory 79.9–101.6 MB. See
+  `PERF.md`.
 - Rank on 100k (16 Dec): old 622.6–662.7 ms, new 489.1–504.2 ms in three final
   A/B pairs (median 629.1 → 502.0 ms; seven pairs 622.6 → 489.1 ms).
 
@@ -509,18 +521,7 @@ and window memory). It is not new screens.
    Numbers are in `PERF.md` and the table at the top of this file. The temp 1M
    home was removed after the run. Repeat this after any later change to
    search, rank or Today.
-3. **Fix or record the two remaining 1M app misses.** Budgets in
-   `bench/budgets.toml`: cold start 300 ms, warm open to first frame 40 ms,
-   warm open to last screen 100 ms, window memory 90 MB. Current 18 Dec probes
-   on the rebuilt 1M index: cold 199–218 ms (met), warm open 183–185 ms
-   (missed; GPU attach 111 ms, rows 35 ms, Today 22 ms), memory 79.9–101.6 MB
-   (missed; 3 of 6 readings over 90 MB). GPUI rebuilds the D3D11 device and the
-   window renderer on reopen; keeping the GPU session would hold about 56 MB in
-   the tray against its 40 MB budget. Today now reads the cached
-   `projects.last_alive` column (22 ms, down from 55 ms); a trigger was tried
-   and rejected because it doubled 100k cold scan time. A 16 MB `mmap_size` cap
-   did not help memory and was reverted. Profile before editing. Do not change
-   a budget unless `PERF.md` gets a written reason.
+3. **Fix or record the two remaining 1M app misses (improved and recorded 18 Dec; still open).** Budgets in `bench/budgets.toml`: cold start 300 ms, warm open to first frame 40 ms, warm open to last screen 100 ms, window memory 90 MB. Follow-up probes on the final build: row load 2–5 ms (was 33–40), Today read 2–9 ms (was 16–27), memory 67.5–84.8 MB in the final six probes (0 of 12 readings over 90 MB), but earlier same-build probes reached 90.2–94.9 MB, so the 90 MB budget still misses in some runs. Warm open still misses 100 / 40 ms: morning probes 117–296 ms; same-state A/B old 380–384 → new 256–284 ms (GPU attach 220–263 ms in the afternoon, also on an empty DB; about 100 ms in the morning); loaded final probes 263–388 ms plus one 1,262 ms stall. Cold was 162–234 ms in earlier final-build probes and 199–442 ms in the loaded final six (two over 300). Changes: cached live file count (`meta['files.live_count']`, writer deltas, exact recount before a scan commits); project score cache (`projects.score` with `projects_today` and `projects_alive` indexes; Today builds cards only for the 26 shown); overlapped warm data read with GPU attach. GPUI still rebuilds the D3D11 device and window renderer on reopen; keeping the GPU session would hold about 56 MB in the tray against its 40 MB budget. A trigger for `last_alive` was tried earlier and rejected because it doubled 100k cold scan time; a 16 MB `mmap_size` cap did not help memory and was reverted. Budgets unchanged. Do not change a budget unless `PERF.md` gets a written reason.
 4. **Tune and test 30 real queries.** The 30-query set in `bench/queries.json`
    passes 30 of 30 and is synthetic. Collect 30 real questions, record whether
    the first result is useful, and tune Rank or search only where that set
@@ -538,7 +539,9 @@ and window memory). It is not new screens.
 
 - **1M rank follow-up measurement (done 18 Dec).** Re-ran `filex-bench rank`
   on the rebuilt 1M index: 4,272.9 ms for 1,020,000 rows (4.27–4.46 s over
-  three runs), against 10.04 s in the 16 Dec A/B and 11.70 s on a warm rerun.
+  three runs) in the morning; the fresh final-build index under about 2x load
+  took 8,254.1 ms for the same 1,020,000 rows (about 1.9x slower with the PC
+  load), against 10.04 s in the 16 Dec A/B and 11.70 s on a warm rerun.
   Rank output parity is covered by the 16 Dec tests (same keys and counts,
   maximum score delta 1.1e-6 from timestamp differences).
 - **Search edge phrase `flint_cloud` at 1M (improved 18 Dec).** Medium match
@@ -547,31 +550,47 @@ and window memory). It is not new screens.
   matches) fell from 51.46 ms to 37.16–37.58 ms in two clean runs; one run
   under outside load took 68.51 ms. Parity and fallback tests are in
   `timeline.rs` and `w5_w6.rs`. Do not raise the budget.
-- **Today on 20,000 projects (done 18 Dec).** `today::today_cards` and
-  `projects::cards` now read `projects.last_alive` (moved forward by scan,
-  watch, foreground, inbox, snapshots and undo) and one rank join. The query
-  fell from 53.8–57.9 ms to 27.2–30.1 ms; app Today load fell from 53–55 ms to
-  22 ms. A trigger was tried and rejected: A/B on the 100k gate index showed
-  cold scan 3.83–4.03 s without it and 7.33–7.34 s with it. Today's Alive band
-  is capped at 20 cards.
+- **Today on 20,000 projects (done 18 Dec follow-up).** The first step cached
+  `projects.last_alive` (moved forward by scan, watch, foreground, inbox,
+  snapshots and undo) and cut Today load from 53–55 ms to 22 ms; a trigger was
+  rejected because it doubled 100k cold scan time. The follow-up caches each
+  project's rank score in `projects.score` (written by `rank::rescore`, filled
+  once from `rank` on open) and adds covering indexes `projects_today(score,
+  alive, name)` and `projects_alive(alive)`. Today walks the order index for
+  the 26 cards it shows, counts the alive band from the small alive index and
+  builds cards only for shown projects; the whole projects table is no longer
+  sorted on open. App Today read is 2–9 ms; `cards()` and the palette read the
+  same cached score. Live file count is cached too in
+  `meta['files.live_count']`; writers move it by real row changes and a full
+  scan recounts it exactly before commit.
 - **Scan 1M and MFT.** Plain walk is 74–75 s cold / 15–17 s warm in the best
-  runs; `scan --mft` needs Administrator and its success path is unproven.
-  Test MFT only on an account that can open the volume and record the result.
-- **Warm open GPU floor.** Any change that keeps the D3D11 device must stay
-  under the 40 MB tray budget; measure both tray memory and warm open.
+  runs; the fresh final-build walk on 18 Dec took 188.21 s cold / 29.97 s warm
+  while the PC ran 2–2.8x slower (morning prior build 68.46 / 14.79 s);
+  `scan --mft` needs Administrator and its success path is unproven. Test MFT
+  only on an account that can open the volume and record the result.
+- **Warm open GPU floor (measured and recorded 18 Dec).** The data read now
+  overlaps GPU attach: load 2–5 ms and Today read 2–9 ms. Warm open still
+  misses 100 / 40 ms because GPU attach and window setup cost about 100 ms
+  quiet and 220–263 ms under the afternoon load (an empty database also took
+  180–224 ms warm under load). Same-state A/B old 380–384 ms → new 256–284 ms.
+  Any change that keeps the D3D11 device must stay under the 40 MB tray budget;
+  measure both tray memory and warm open.
 
 ### P2 — smaller polish and named gaps
 
-- Old-schema migration on a 1M index is not measured (the `last_alive` and
-  `files.score` migrations have small unit tests only). Timeline page cost on
-  1M is measured with bench 200-row pages over scan events (p95 1.671 ms, 0
-  duplicates); scroll frames with a person scrolling are not.
+- Old-schema migration on a 1M index was timed once: the first open of the
+  older copy after adding `projects.score` and the two project indexes took
+  43 ms in `load_ms`; earlier the `last_alive`/live-count fill took about 35 ms
+  on a copy. That is one run each, not a benchmark; the migrations have small
+  unit tests. Timeline page cost on 1M is measured with bench 200-row pages
+  over scan events (p95 1.672 ms, 0 duplicates); scroll frames with a person
+  scrolling are not.
 - 10,000 duplicate rows at 60 fps, scroll frames with a person scrolling, and
   the duplicate view cap (50 groups × 8 paths) are not measured.
 - Snapshot budget on a real full disk, fallback watcher on a real network
   share, and a real network-share volume are not tested.
 - Public site and blog (`docs/`) update with each measured change; the latest
-  build log is `docs/blog/one-million-current.html`.
+  build log is `docs/blog/build-log-06.html`.
 - A folder picker in the window is not built; roots are added from Ctrl+K or
   the CLI. The app journal watcher follows the system drive; another NTFS
   volume uses `filexd watch --volume`.

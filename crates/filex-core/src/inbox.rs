@@ -3,7 +3,7 @@
 use crate::db::now;
 use crate::index;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,13 @@ pub fn capture(
     let size = body.len() as i64;
     // The note file is not under a project root, so its row has no project;
     // the inbox table keeps the project link for the Project screen.
+    let was_missing: Option<i64> = tx
+        .query_row(
+            "SELECT missing FROM files WHERE path = ?1",
+            params![&path_text],
+            |r| r.get(0),
+        )
+        .optional()?;
     tx.execute(
         "INSERT INTO files(fid, path, size, mtime, ext, first_seen, last_seen, missing)
          VALUES (?1, ?2, ?3, ?4, 'md', ?4, ?4, 0)
@@ -64,6 +71,9 @@ pub fn capture(
              missing = 0",
         params![format!("note:{month}"), path_text, size, ts],
     )?;
+    if was_missing != Some(0) {
+        crate::db::adjust_live(&tx, 1)?;
+    }
     let file_id: i64 = tx.query_row(
         "SELECT id FROM files WHERE path = ?1",
         params![path_text],
@@ -76,8 +86,7 @@ pub fn capture(
 }
 
 pub fn recent(conn: &Connection, limit: usize) -> Result<Vec<(i64, String)>> {
-    let mut stmt =
-        conn.prepare("SELECT ts, text FROM inbox ORDER BY ts DESC LIMIT ?1")?;
+    let mut stmt = conn.prepare("SELECT ts, text FROM inbox ORDER BY ts DESC LIMIT ?1")?;
     let rows = stmt.query_map(params![limit as i64], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
     })?;

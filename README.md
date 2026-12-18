@@ -4,7 +4,7 @@
 
 Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
 
-[Website](https://filex-9a9bz1.freebuff.site/) · [How it works](https://filex-9a9bz1.freebuff.site/how.html) · [Why](https://filex-9a9bz1.freebuff.site/why.html) · [Privacy](https://filex-9a9bz1.freebuff.site/privacy.html) · [Build log](https://filex-9a9bz1.freebuff.site/blog/) · [Latest post: 1M re-measured + two fixes](https://filex-9a9bz1.freebuff.site/blog/one-million-current.html) · [GitHub](https://github.com/Bindles/filex)
+[Website](https://filex-9a9bz1.freebuff.site/) · [How it works](https://filex-9a9bz1.freebuff.site/how.html) · [Why](https://filex-9a9bz1.freebuff.site/why.html) · [Privacy](https://filex-9a9bz1.freebuff.site/privacy.html) · [Build log](https://filex-9a9bz1.freebuff.site/blog/) · [Latest post: the 1M app pass](https://filex-9a9bz1.freebuff.site/blog/build-log-06.html) · [GitHub](https://github.com/Bindles/filex)
 
 ## The promise
 
@@ -48,7 +48,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table says what
 | NTFS change journal reader | Works without admin: 28.5M records/s. Watcher turns changes into rows and ledger lines; 0 lost in a 4,000-file bench. |
 | Six-screen GPUI window | Works: Today, Timeline, Projects, Search/palette, Rescue, Inbox. Resizable sidebar (`gpui-panes`); one window, one process. |
 | Search and palette (`Ctrl+K`) | Works: FTS5 prefix, ranked by score then recency, keyset pages of 50, grouped files/projects/notes/actions, marked snippets, "why this is here" line on each result. |
-| Timeline | Works: virtualised days, sessions and events; app keyset pages of 400; bench 200-event pages cost 0.184–0.194 ms p95 in the latest clean gates (18 Dec), and 1.671 ms p95 over 1,000,000 events. |
+| Timeline | Works: virtualised days, sessions and events; app keyset pages of 400; bench 200-event pages cost 0.184–0.194 ms p95 in the morning clean gates (18 Dec), 0.321–1.605 ms p95 in the loaded final-build gates, and 1.672 ms p95 over 1,000,000 events with 0 duplicates. |
 | Pause and Resume | Works: tray item, `Ctrl+Shift+P` / `Ctrl+Shift+R`, resume point (project, open files, one line), Resume screen. |
 | Undo | Works for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear `no copy` mark. |
 | Inbox | Works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once. |
@@ -72,22 +72,22 @@ Measured on one Windows 11 PC on 14–18 December 2026, release build. The full 
 
 | Measure | Result |
 |---|---|
-| Tests and gate | 125 tests pass. Three clean gate runs on 18 Dec pass 12 of 12 checks each; 19 runs on 16 Dec also passed. Loaded runs are in `PERF.md`. |
+| Tests and gate | 129 tests pass (115 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI). Three gate runs on the final 18 Dec build pass 12 of 12 checks each under outside load (scan 4.37–10.21 s cold / 1.57–2.03 s warm); morning clean gates on the prior build were 3.77–3.85 s / 0.87–1.04 s. Loaded runs are in `PERF.md`. |
 | Scan 100,000 files | 3.77–3.85 s cold / 0.87–1.04 s warm in the three clean gate runs on 18 Dec. |
 | Search 100,000 files | 500 queries: p50 0.57–0.58 ms / p95 0.73–0.79 ms in the three clean gate runs on 18 Dec. |
 | Timeline, 100,000 events | 0.184–0.194 ms p95 in the three clean gate runs on 18 Dec; bench 200-event pages, 0 duplicates. The app uses 400-event pages. |
 | Watch | 0 lost, 0 deleted; 1.2–1.3 ms from a disk change to a ledger line in the three clean gate runs on 18 Dec. |
 | Rank rescore, 100,000 files | 489.1–504.2 ms in the final three A/B pairs against 622.6–662.7 ms before (median 629.1 → 502.0 ms; seven pairs median 622.6 → 489.1 ms); 100,300 rows. |
-| `Filex.exe` on disk | 10.26 MB (10,762,240 bytes on the current build). |
-| 1M scan (20,000 projects) | 87.67 s cold / 15.21 s warm on the final build (78.18 / 16.33 s on the same corpus before this pass); 1,000,000 added, 0 missing. Earlier runs: 74.1–75.4 s / 14.7–16.7 s. |
-| 1M search | 500 word queries p50 0.59–0.60 ms / p95 0.70–0.71 ms; 30-query set 30 of 30 sensible, p95 0.83 ms. Both meet the search budgets on the word set. Edge phrase `flint_cloud` took 37.2–37.6 ms (was 51.46 ms). |
-| 1M rank | 4.27 s for 1,020,000 rows on the final build (4.27–4.46 s in three runs on 18 Dec); was 10.04 s in the 16 Dec A/B and 11.70 s on a warm rerun. |
-| 1M Timeline | 200 pages of 200 rows over 1,000,000 events: p50 0.949 ms, p95 1.671 ms, 0 duplicates. Bench pages over scan events (one shared timestamp, no sessions). |
-| 1M app (final build) | Cold start 199–218 ms (meets the 300 ms budget), warm open 183–185 ms (misses 100 / 40 ms), working set 79.9–101.6 MB (budget 90 MB; 3 of 6 readings over). Today load is 22 ms, down from 55 ms. |
+| `Filex.exe` on disk | 10.28 MB (10,781,184 bytes on the final build). |
+| 1M scan (20,000 projects) | Fresh final-build index: 188.21 s cold / 29.97 s warm while the PC ran 2–2.8x slower than in the morning, 1,000,000 added, 0 missing. That morning the prior build took 68.46 / 14.79 s on the same corpus; earlier clean runs 87.67 / 15.21 s and 74.1–75.4 s / 14.7–16.7 s. |
+| 1M search | Fresh final-build index: 500 word queries p50 0.60 ms / p95 0.69 ms; 30-query set 30 of 30 sensible, p95 0.66 ms. Both meet the search budgets on the word set. Edge phrase `flint_cloud` took 40.60 ms on the loaded final run (37.2–37.6 ms in clean runs earlier; was 51.46 ms). |
+| 1M rank | 8,254 ms for 1,020,000 rows on the fresh final-build index under about 2x load (4,276 ms in the morning on the prior build); was 10.04 s in the 16 Dec A/B and 11.70 s on a warm rerun. |
+| 1M Timeline | Fresh final-build index: 200 pages of 200 rows over 1,000,000 events, p50 1.030 ms / p95 1.672 ms / max 2.401 ms, 0 duplicates (morning prior build 0.870 / 1.512 ms). Bench pages over scan events (one shared timestamp, no sessions). |
+| 1M app (final build) | Row load 2–5 ms (was 33–40 ms), Today read 2–9 ms (was 16–27 ms after `last_alive`, 53–55 ms before). Final six probes: working set 67.5–84.8 MB (0 of 12 readings over 90 MB; earlier same-build probes reached 90.2–94.9 MB, so the 90 MB budget still misses in some runs) and cold start 199–442 ms under load (two over 300; earlier final-build probes 162–234 ms). Warm open still misses 100 / 40 ms: morning probes 117–296 ms; same-state A/B old 380–384 ms → new 256–284 ms; final loaded probes 263–388 ms plus one 1,262 ms stall. |
 | 100k app and memory (16 Dec) | Cold start 292–300 ms on the bench index; warm open 138–164 ms; window memory 62.5–69.5 MB; tray settles near 35 MB. |
 | Change journal read | 28.5M records/s. |
 
-The 18 December pass rebuilt the 1M index on the current build and made two fixes. Today and Projects now read a cached last-event time per project (`projects.last_alive`), which cut Today load from 55 ms to 22 ms; a trigger version was dropped because it doubled 100k cold scan time. Search now walks the ranked index for medium match sets, which cut the `flint_cloud` edge phrase from 51.46 ms to 37.2–37.6 ms in clean runs. Cold start at 1M now passes its budget; warm open and memory still miss. See [`docs/blog/one-million-current.html`](docs/blog/one-million-current.html) for the full story.
+The 18 December follow-up rebuilt the 1M index on the final build and made three app changes: a cached live file count, a project score cache with two small indexes for Today, and an overlapped warm read. The test probe also blocks stray input, and its line log checks that no extra screen opened during a measurement. Row load fell to 2–5 ms and Today read to 2–9 ms. Search met its budgets on the fresh 1M index (p50 0.60 / p95 0.69 ms; 30-query p95 0.66 ms) and Timeline stayed at 1.672 ms p95 with 0 duplicates. The fresh 1M scan (188.21 s cold / 29.97 s warm) and rank (8,254 ms) ran while the PC was 2–2.8x slower than in the morning. Warm open and window memory still miss in some runs; both are recorded in [`docs/blog/build-log-06.html`](docs/blog/build-log-06.html). See [`docs/blog/one-million-current.html`](docs/blog/one-million-current.html) for the earlier pass.
 
 ## Keys in the window
 
@@ -144,7 +144,7 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 
 ## Limits today
 
-- **Warm open and window memory still miss at 1M.** Cold start now passes at 199–218 ms against 300 ms. Warm open is 183–185 ms against 100 / 40 ms: GPUI rebuilds the D3D11 device (111 ms), then the rows (35 ms) and Today (22 ms) load. Keeping the device would hold about 56 MB in the tray, over its budget. Window memory is 79.9–101.6 MB against 90 MB (3 of 6 readings over; the 100k control is 62.5–69.5 MB).
+- **Warm open and window memory still miss at 1M in some runs.** Warm open takes 117–296 ms in morning probes and 263–388 ms plus one 1,262 ms stall in loaded final probes against 100 / 40 ms. The data load is now 2–5 ms and Today read is 2–9 ms; most of the time is GPUI rebuilding the D3D11 device and the window renderer (GPU attach about 100 ms quiet, 220–263 ms under the afternoon load, also on an empty database). Keeping the device would hold about 56 MB in the tray, over its 40 MB budget. Window memory was 67.5–84.8 MB in the final six probes (0 of 12 readings over 90 MB), but earlier probes on the same build reached 90.2–94.9 MB, so the 90 MB budget still misses in some runs (100k control 62.5–69.5 MB). Cold start was 162–234 ms in earlier final-build probes and 199–442 ms in the loaded final six (two over 300 ms).
 - **One search edge phrase is much slower than the rest.** The underscore phrase `flint_cloud` (4,124 matches) fell from 51.46 ms to 37.2–37.6 ms in clean runs on the rebuilt 1M index, but one run under outside load took 68.5 ms. A medium set whose ranked walk hits the 16,384-row cap pays the walk and then the temp id-set join. Dense non-ASCII or underscore queries with more than 8,192 matches use the probe walk first, with the exact FTS5 query as the last fallback.
 - **Old-schema migration on 1M and scroll frames are not measured.** 1M Timeline page cost is measured with bench 200-row pages over scan events (p95 1.67 ms, 0 duplicates); the app uses 400-row pages and a person scrolling is not measured. The duplicate view is capped at 50 groups × 8 paths; 10,000 rows at 60 fps is not measured.
 - **The MFT success path is not measured** (needs Administrator). A real full disk snapshot and a real network share fallback are not tested.
@@ -168,13 +168,13 @@ Budgets live only in [`bench/budgets.toml`](bench/budgets.toml). A budget change
 The code is feature-complete through W24, and the 1M index was rebuilt and re-measured on the current build on 18 December. What remains for 1.0 is packaging, proof and two measured misses. In order:
 
 1. Build and sign `Filex.msi` from `installer/filex.wxs`; test install, upgrade and uninstall on a clean VM.
-2. Fix or record the two remaining 1M app misses: warm open (183–185 ms against 100 / 40 ms) and window memory (79.9–101.6 MB against 90 MB). Cold start now passes at 199–218 ms. GPUI rebuilds the D3D11 device (111 ms) and window renderer on reopen; keeping the device would hold about 56 MB in the tray, over its budget.
+2. Record the two remaining 1M app misses: warm open (117–296 ms morning, 263–388 ms plus one 1,262 ms stall in loaded final probes, against 100 / 40 ms; data load is now 2–5 ms) and window memory (67.5–84.8 MB in the final six probes, 0 of 12 over 90 MB, but earlier same-build probes reached 94.9 MB against 90 MB). GPUI rebuilds the D3D11 device and window renderer on reopen; keeping the device would hold about 56 MB in the tray, over its budget.
 3. Test 30 real queries; the current set is synthetic (30 of 30 pass).
 4. Run a second machine, low-RAM laptop, battery and idle-CPU check.
 5. Do the Narrator and text-scale pass.
 6. Run the ten-person beta, then tag and publish 1.0.
 
-The detailed handoff is [`ROADMAP.md` §10](ROADMAP.md#10-10-work-queue-and-handoff--16-december-2026): ordered P0/P1/P2 queue, performance leads, file map, verify commands and rules that do not change. The newest build log is [Build log 05: the 1M index, re-measured, and two fixes](https://filex-9a9bz1.freebuff.site/blog/one-million-current.html).
+The detailed handoff is [`ROADMAP.md` §10](ROADMAP.md#10-10-work-queue-and-handoff--16-december-2026): ordered P0/P1/P2 queue, performance leads, file map, verify commands and rules that do not change. The newest build log is [Build log 06: the 1M app pass](https://filex-9a9bz1.freebuff.site/blog/build-log-06.html).
 
 ## Rules
 

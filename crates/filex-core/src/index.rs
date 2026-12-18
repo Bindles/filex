@@ -20,8 +20,8 @@ pub struct Report {
 
 /// Extensions whose text we put into the search index.
 const TEXT_EXT: &[&str] = &[
-    "md", "txt", "rs", "toml", "json", "js", "ts", "html", "css", "py", "sql", "yml", "yaml",
-    "sh", "ps1", "csv",
+    "md", "txt", "rs", "toml", "json", "js", "ts", "html", "css", "py", "sql", "yml", "yaml", "sh",
+    "ps1", "csv",
 ];
 
 const BODY_LIMIT: u64 = 32 * 1024;
@@ -29,7 +29,12 @@ const BODY_LIMIT: u64 = 32 * 1024;
 pub(crate) fn skip_dir(name: &str) -> bool {
     matches!(
         name,
-        "node_modules" | "target" | "dist" | ".git" | "AppData" | "$RECYCLE.BIN"
+        "node_modules"
+            | "target"
+            | "dist"
+            | ".git"
+            | "AppData"
+            | "$RECYCLE.BIN"
             | "System Volume Information"
     )
 }
@@ -63,7 +68,10 @@ fn open_with_content(path: &Path, size: u64, want_body: bool) -> OpenedFile {
     let fid = fsid::file_id_of(&file);
     if size > HASH_LIMIT {
         let mut head = Vec::with_capacity(HEAD_BYTES);
-        let ok = (&mut file).take(HEAD_BYTES as u64).read_to_end(&mut head).is_ok();
+        let ok = (&mut file)
+            .take(HEAD_BYTES as u64)
+            .read_to_end(&mut head)
+            .is_ok();
         let writer = if ok {
             crate::writer::signature_of_bytes(&head)
         } else {
@@ -189,11 +197,16 @@ pub(crate) fn add_event(
     // content signature, else `unknown`. Only change lines carry a writer.
     let writer = if matches!(kind, "write" | "move" | "rename" | "create" | "delete") {
         let process = crate::foreground::current_process();
-        Some(crate::writer::attribute(Some(Path::new(path)), process.as_deref()))
+        Some(crate::writer::attribute(
+            Some(Path::new(path)),
+            process.as_deref(),
+        ))
     } else {
         None
     };
-    add_event_with(conn, ts, kind, source, file_id, project_id, path, from_path, writer)?;
+    add_event_with(
+        conn, ts, kind, source, file_id, project_id, path, from_path, writer,
+    )?;
     db::touch_project(conn, project_id, ts)?;
     Ok(())
 }
@@ -217,7 +230,9 @@ pub(crate) fn add_event_with(
         "INSERT INTO events(ts, kind, source, file_id, project_id, path, from_path, writer)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
-    .execute(params![ts, kind, source, file_id, project_id, path, from_path, writer])?;
+    .execute(params![
+        ts, kind, source, file_id, project_id, path, from_path, writer
+    ])?;
     Ok(())
 }
 
@@ -260,10 +275,7 @@ pub fn remember_root(conn: &Connection, root: &Path) -> Result<()> {
         .into_iter()
         .map(|root| root.to_string_lossy().to_string())
         .collect();
-    if list
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(&text))
-    {
+    if list.iter().any(|known| known.eq_ignore_ascii_case(&text)) {
         return Ok(());
     }
     list.push(text);
@@ -722,9 +734,7 @@ where
                     .or(opened.fid)
                     .unwrap_or_else(|| fsid::fallback_id(path));
                 // A real change: keep a copy of the bytes as they are now.
-                snapshots::checkpoint_with_budget(
-                    &tx, data_dir, id, path, size, "change", budget,
-                )?;
+                snapshots::checkpoint_with_budget(&tx, data_dir, id, path, size, "change", budget)?;
                 tx.prepare_cached(
                     "UPDATE files SET size = ?1, mtime = ?2, hash = ?3, last_seen = ?4,
                      missing = 0, ext = ?5, fid = ?6, project_id = ?7 WHERE id = ?8",
@@ -743,7 +753,15 @@ where
                     opened.writer,
                 ));
                 add_event_with(
-                    &tx, ts, "write", "scan", Some(id), project_id, &item.path, None, writer,
+                    &tx,
+                    ts,
+                    "write",
+                    "scan",
+                    Some(id),
+                    project_id,
+                    &item.path,
+                    None,
+                    writer,
                 )?;
                 if let Some(pid) = project_id {
                     touched_projects.insert(pid);
@@ -766,7 +784,9 @@ where
                     "UPDATE files SET path = ?1, size = ?2, mtime = ?3, last_seen = ?4,
                      missing = 0, ext = ?5, project_id = ?6, fid = ?7 WHERE id = ?8",
                 )?
-                .execute(params![item.path, size, mtime, ts, ext, project_id, fid, id])?;
+                .execute(params![
+                    item.path, size, mtime, ts, ext, project_id, fid, id
+                ])?;
                 if want_body {
                     // The old path's search row must point at the new path even
                     // when the file cannot be read.
@@ -803,7 +823,16 @@ where
                                    first_seen, last_seen, missing)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0)",
             )?
-            .execute(params![fid, item.path, size, mtime, ext, opened.hash, project_id, ts])?;
+            .execute(params![
+                fid,
+                item.path,
+                size,
+                mtime,
+                ext,
+                opened.hash,
+                project_id,
+                ts
+            ])?;
             let id = tx.last_insert_rowid();
             if want_body {
                 if let Some(body) = opened.body {
@@ -815,7 +844,15 @@ where
                 opened.writer,
             ));
             add_event_with(
-                &tx, ts, "write", "scan", Some(id), project_id, &item.path, None, writer,
+                &tx,
+                ts,
+                "write",
+                "scan",
+                Some(id),
+                project_id,
+                &item.path,
+                None,
+                writer,
             )?;
             if let Some(pid) = project_id {
                 touched_projects.insert(pid);
@@ -854,6 +891,9 @@ where
         report.missing += 1;
     }
 
+    // A scan is the one writer that can make the cached live count exact
+    // again; the walk already paid for the file table, so count it here.
+    db::recount_live(&tx)?;
     db::set_meta(&tx, "last_scan", &ts.to_string())?;
     if remember {
         remember_root(&tx, root)?;

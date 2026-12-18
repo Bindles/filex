@@ -111,6 +111,7 @@ fn rescore_in(conn: &Connection, ts: i64) -> Result<usize> {
     // f.score. Missing rows keep their old rank score if one exists.
     let mut rank_upsert = conn.prepare_cached(RANK_UPSERT)?;
     let mut file_score = conn.prepare_cached("UPDATE files SET score = ?1 WHERE id = ?2")?;
+    let mut project_score = conn.prepare_cached("UPDATE projects SET score = ?1 WHERE id = ?2")?;
     for (id, project_id, pinned, last_touch, opens) in files {
         let mut value = if pinned == 1 {
             1.0
@@ -153,6 +154,7 @@ fn rescore_in(conn: &Connection, ts: i64) -> Result<usize> {
         }
         value = value.max(best);
         rank_upsert.execute(params!["project", *project_id, value, ts])?;
+        project_score.execute(params![value, *project_id])?;
         written += 1;
     }
 
@@ -172,7 +174,10 @@ pub(crate) fn explain_parts(
         parts.push("pinned".to_string());
     }
     if opens > 0 {
-        parts.push(format!("opened {opens} time{} in 30 days", if opens == 1 { "" } else { "s" }));
+        parts.push(format!(
+            "opened {opens} time{} in 30 days",
+            if opens == 1 { "" } else { "s" }
+        ));
     }
     if let Some(changed) = last_change {
         let days = (ts - changed).max(0) / DAY;
@@ -218,7 +223,14 @@ pub fn explain(conn: &Connection, file_id: i64, ts: i64) -> Result<String> {
         params![file_id],
         |r| r.get(0),
     )?;
-    Ok(explain_parts(pinned, last_seen, project, opens, last_change, ts))
+    Ok(explain_parts(
+        pinned,
+        last_seen,
+        project,
+        opens,
+        last_change,
+        ts,
+    ))
 }
 
 /// The Continue list: projects, highest first.

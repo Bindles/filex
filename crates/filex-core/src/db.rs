@@ -23,7 +23,9 @@ CREATE TABLE IF NOT EXISTS projects (
     pinned      INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
     -- Latest event ts, kept by the event writers through db::touch_project.
-    last_alive  INTEGER
+    last_alive  INTEGER,
+    -- Copy of the project's rank score, kept by rank::rescore.
+    score       REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS files (
@@ -179,19 +181,15 @@ pub fn init(conn: &Connection) -> Result<()> {
     tune(conn);
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(SCHEMA).context("create schema")?;
+    live_count_cache(conn)?;
     project_activity(conn)?;
+    project_scores(conn)?;
     search_index(conn)?;
     key_the_search_table(conn)?;
     Ok(())
 }
 
-/// Today and Projects need the newest event ts for every project. An older
-/// database got it with one `MAX(ts)` index seek per project (about 40 ms for
-/// 20,000 projects on the 1M index). The value is now cached in
-/// `projects.last_alive`. The code that writes an event with a project id
-/// moves it forward with `touch_project`; a trigger was tried and doubled the
-/// 100,000-file cold scan (3.83-4.03 s to 7.33-7.34 s), so it was dropped.
-/// An older database gets the column and a one-time fill on open.
+/// Caches each project's newest event ts in `projects.last_alive`.
 fn project_activity(conn: &Connection) -> Result<()> {
     let has_column = {
         let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
@@ -227,6 +225,110 @@ fn project_activity(conn: &Connection) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Caches each project's rank score in `projects.score` and builds the small
+/// indexes Today uses. The old Today query joined 20,000 projects to rank and
+/// sorted them on every open; on the 1M index it touched the whole projects
+/// table and about 10 MB stayed in memory. Today now walks
+/// `projects_today(score, alive, name)` for the cards it shows, and
+/// `projects_alive(alive)` counts the alive projects. `rank::rescore` writes
+/// the copy with the project's rank row. An older database gets the column
+/// and a one-time fill on open.
+fn project_scores(conn: &Connection) -> Result<()> {
+    let has_column = {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        let mut found = false;
+        for name in names {
+            if name? == "score" {
+                found = true;
+            }
+        }
+        found
+    };
+    let tx = conn.unchecked_transaction()?;
+    if !has_column {
+        tx.execute_batch("ALTER TABLE projects ADD COLUMN score REAL NOT NULL DEFAULT 0")?;
+    }
+    let filled: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'project_score_filled')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !filled {
+        tx.execute_batch(
+            "UPDATE projects SET score = COALESCE(
+                 (SELECT r.score FROM rank r WHERE r.target_kind = 'project' AND r.target_id = projects.id), 0);
+             INSERT INTO meta(key, value) VALUES ('project_score_filled', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS projects_today
+             ON projects(score DESC, COALESCE(last_alive, created_at) DESC, name ASC);
+         CREATE INDEX IF NOT EXISTS projects_alive
+             ON projects(COALESCE(last_alive, created_at));",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Today and Projects need the newest event ts for every project. An older
+/// database got it with one `MAX(ts)` index seek per project (about 40 ms for
+/// 20,000 projects on the 1M index). The value is now cached in
+/// `projects.last_alive`. The code that writes an event with a project id
+/// moves it forward with `touch_project`; a trigger was tried and doubled the
+/// 100,000-file cold scan (3.83-4.03 s to 7.33-7.34 s), so it was dropped.
+/// An older database gets the column and a one-time fill on open.
+///
+/// The same shape is used for the live file count (`files.live_count`).
+/// Counting 1,000,000 entries of `files_missing_seen` took 29 ms on the
+/// rebuilt 1M index. An older database gets the value once on open; writers
+/// move it by the rows they add, hide or bring back, and a full scan recounts
+/// it exactly before its transaction commits.
+fn live_count_cache(conn: &Connection) -> Result<()> {
+    if get_meta(conn, "files.live_count")?.is_none() {
+        recount_live(conn)?;
+    }
+    Ok(())
+}
+
+/// The number of files with `missing = 0`, from the cache in `meta`.
+pub fn live_count(conn: &Connection) -> Result<i64> {
+    if let Some(text) = get_meta(conn, "files.live_count")? {
+        if let Ok(value) = text.parse::<i64>() {
+            return Ok(value);
+        }
+    }
+    recount_live(conn)
+}
+
+/// Moves the cached live file count by `delta`. Call it only for rows that
+/// really changed state: a row already missing, or a miss, must not count
+/// again. Clamped at zero; rebuilds the cache if the key is missing.
+pub fn adjust_live(conn: &Connection, delta: i64) -> Result<()> {
+    if delta == 0 {
+        return Ok(());
+    }
+    let changed = conn.execute(
+        "UPDATE meta SET value = CAST(MAX(CAST(value AS INTEGER) + ?1, 0) AS TEXT)
+         WHERE key = 'files.live_count'",
+        rusqlite::params![delta],
+    )?;
+    if changed == 0 {
+        recount_live(conn)?;
+    }
+    Ok(())
+}
+
+/// Counts live files and stores the exact value in `meta`.
+pub fn recount_live(conn: &Connection) -> Result<i64> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM files WHERE missing = 0", [], |row| {
+        row.get(0)
+    })?;
+    set_meta(conn, "files.live_count", &count.to_string())?;
+    Ok(count)
 }
 
 /// Moves a project's cached latest event ts forward. Call it after writing an
@@ -361,7 +463,10 @@ mod tests {
 
         // A second start must not throw the refilled table away again.
         init(&conn).unwrap();
-        assert_eq!(get_meta(&conn, "fts_key").unwrap().as_deref(), Some("file_id"));
+        assert_eq!(
+            get_meta(&conn, "fts_key").unwrap().as_deref(),
+            Some("file_id")
+        );
         assert_eq!(get_meta(&conn, "fts_dirty").unwrap().as_deref(), Some("1"));
     }
 
@@ -394,6 +499,23 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(alive, vec![Some(100), Some(70), None]);
+        let project_indexes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+                 AND name IN ('projects_today', 'projects_alive')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(project_indexes, 2, "an old database gets the Today indexes");
+        let scores: Vec<f64> = conn
+            .prepare("SELECT score FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(scores, vec![0.0, 0.0, 0.0]);
         // A later open keeps the cached value instead of filling it again.
         conn.execute("UPDATE projects SET last_alive = 5 WHERE id = 1", [])
             .unwrap();
@@ -448,5 +570,76 @@ mod tests {
             })
             .unwrap();
         assert_eq!(alive, Some(150));
+    }
+
+    #[test]
+    fn the_project_score_is_cached_and_filled_from_rank() {
+        let conn = open_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects(id, name, root, created_at) VALUES
+                 (1, 'a', 'C:/a', 10), (2, 'b', 'C:/b', 20), (3, 'c', 'C:/c', 30);
+             INSERT INTO rank(target_kind, target_id, score, updated_at) VALUES
+                 ('project', 1, 0.5, 10), ('project', 2, 0.8, 10);
+             DELETE FROM meta WHERE key = 'project_score_filled';",
+        )
+        .unwrap();
+        // An older database gets the score copy once on open.
+        init(&conn).unwrap();
+        let scores: Vec<f64> = conn
+            .prepare("SELECT score FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(scores, vec![0.5, 0.8, 0.0]);
+        // A later open keeps the copy; rescore is what moves it.
+        conn.execute("UPDATE projects SET score = 0.4 WHERE id = 1", [])
+            .unwrap();
+        init(&conn).unwrap();
+        let one: f64 = conn
+            .query_row("SELECT score FROM projects WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(one, 0.4);
+    }
+
+    #[test]
+    fn the_live_file_count_is_cached_and_rebuilt_when_missing() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO files(fid, path, size, mtime, first_seen, last_seen, missing)
+             VALUES ('a', 'C:/a.md', 1, 0, 0, 0, 0),
+                    ('b', 'C:/b.md', 1, 0, 0, 0, 0),
+                    ('c', 'C:/c.md', 1, 0, 0, 0, 1);
+             DELETE FROM meta WHERE key = 'files.live_count';",
+        )
+        .unwrap();
+        // An older database gets the value once on open.
+        init(&conn).unwrap();
+        assert_eq!(live_count(&conn).unwrap(), 2);
+        assert_eq!(
+            get_meta(&conn, "files.live_count").unwrap().as_deref(),
+            Some("2")
+        );
+        // Writers move the cache by the rows they really change.
+        adjust_live(&conn, 1).unwrap();
+        assert_eq!(live_count(&conn).unwrap(), 3);
+        adjust_live(&conn, -2).unwrap();
+        assert_eq!(live_count(&conn).unwrap(), 1);
+        // A missing key is rebuilt from the rows, not moved blindly.
+        conn.execute("DELETE FROM meta WHERE key = 'files.live_count'", [])
+            .unwrap();
+        adjust_live(&conn, 1).unwrap();
+        assert_eq!(live_count(&conn).unwrap(), 2);
+        // A recount takes the exact table value.
+        conn.execute("UPDATE files SET missing = 1 WHERE path = 'C:/a.md'", [])
+            .unwrap();
+        assert_eq!(recount_live(&conn).unwrap(), 1);
+        // A corrupt value falls back to a recount.
+        set_meta(&conn, "files.live_count", "not-a-number").unwrap();
+        assert_eq!(live_count(&conn).unwrap(), 1);
     }
 }

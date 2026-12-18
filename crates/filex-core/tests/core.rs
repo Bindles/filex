@@ -20,6 +20,11 @@ fn scan_finds_projects_and_search_finds_text() {
 
     let report = index::scan(&mut conn, &root, &data, 1_000_000).unwrap();
     assert_eq!(report.added, 2);
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        2,
+        "the scan leaves the cached live count exact"
+    );
 
     let found = projects::all(&conn).unwrap();
     assert_eq!(found.len(), 1);
@@ -67,7 +72,10 @@ fn changed_file_keeps_a_snapshot_and_restores() {
 
     let out = dir.path().join("restored.md");
     snapshots::restore(&conn, &data, list[0].id, &out).unwrap();
-    assert_eq!(std::fs::read_to_string(&out).unwrap(), "version two is longer");
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "version two is longer"
+    );
 }
 
 #[test]
@@ -85,7 +93,10 @@ fn sessions_split_on_a_twenty_minute_gap() {
         .unwrap();
     }
     let count = sessions::rebuild(&mut conn, 1_200).unwrap();
-    assert_eq!(count, 2, "gap of 400s joins, gap of 400s joins; 1600->3000 is 1400 > 1200");
+    assert_eq!(
+        count, 2,
+        "gap of 400s joins, gap of 400s joins; 1600->3000 is 1400 > 1200"
+    );
 }
 
 #[test]
@@ -117,7 +128,9 @@ fn wake_finds_quiet_work_and_takes_an_answer() {
     wake::answer(&conn, cards[0].id, wake::Answer::Snooze, now).unwrap();
     assert!(wake::queue(&conn, 5).unwrap().is_empty());
     let state: String = conn
-        .query_row("SELECT state FROM wake WHERE id = ?1", [cards[0].id], |r| r.get(0))
+        .query_row("SELECT state FROM wake WHERE id = ?1", [cards[0].id], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(state, "snoozed");
     let _ = month;
@@ -204,7 +217,9 @@ fn rank_keeps_missing_file_rank_score_and_project_best() {
     assert_eq!(written, 2, "one live file and one project row");
 
     let live_score: f64 = conn
-        .query_row("SELECT score FROM files WHERE id = ?1", [live], |r| r.get(0))
+        .query_row("SELECT score FROM files WHERE id = ?1", [live], |r| {
+            r.get(0)
+        })
         .unwrap();
     let live_rank: f64 = conn
         .query_row(
@@ -214,10 +229,15 @@ fn rank_keeps_missing_file_rank_score_and_project_best() {
         )
         .unwrap();
     assert_eq!(live_score, live_rank);
-    assert!(live_rank > 0.4 && live_rank < 0.6, "live recency score, got {live_rank}");
+    assert!(
+        live_rank > 0.4 && live_rank < 0.6,
+        "live recency score, got {live_rank}"
+    );
 
     let gone_score: f64 = conn
-        .query_row("SELECT score FROM files WHERE id = ?1", [gone], |r| r.get(0))
+        .query_row("SELECT score FROM files WHERE id = ?1", [gone], |r| {
+            r.get(0)
+        })
         .unwrap();
     let gone_rank: f64 = conn
         .query_row(
@@ -226,7 +246,10 @@ fn rank_keeps_missing_file_rank_score_and_project_best() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(gone_score, 0.9, "missing file keeps its old rank score copy");
+    assert_eq!(
+        gone_score, 0.9,
+        "missing file keeps its old rank score copy"
+    );
     assert_eq!(gone_rank, 0.9, "missing file rank row is not rewritten");
 
     let project_score: f64 = conn
@@ -239,6 +262,15 @@ fn rank_keeps_missing_file_rank_score_and_project_best() {
     assert!(
         (project_score - 0.9).abs() < 1e-12,
         "project best must use the stale missing-file score, got {project_score}"
+    );
+    let project_copy: f64 = conn
+        .query_row("SELECT score FROM projects WHERE id = ?1", [project], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        project_copy, project_score,
+        "the projects table keeps the same project score"
     );
 }
 
@@ -263,8 +295,12 @@ fn checkpoint_keeps_one_copy_per_content() {
     snapshots::checkpoint(&conn, &data, id, &a, 10, "test").unwrap();
     snapshots::checkpoint(&conn, &data, id, &b, 10, "test").unwrap();
 
-    let blobs: i64 = conn.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0)).unwrap();
-    let snaps: i64 = conn.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0)).unwrap();
+    let blobs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
+        .unwrap();
+    let snaps: i64 = conn
+        .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(blobs, 1, "same content is stored once");
     assert_eq!(snaps, 2);
 

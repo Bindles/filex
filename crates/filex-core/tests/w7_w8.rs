@@ -1,9 +1,7 @@
 //! W7 and W8 tests: the Timeline event feed, the Project screen data, Inbox
 //! notes in the index, the full Wake review rules, and the watcher status.
 
-use filex_core::{
-    db, inbox, projects, rank, timeline, wake, watch,
-};
+use filex_core::{db, inbox, projects, rank, timeline, wake, watch};
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
 
@@ -135,10 +133,42 @@ fn project_cards_and_view_show_files_sessions_continue_and_notes() {
     insert_file(&conn, "C:/web/x.ts", Some(2), 900);
 
     // Newest touches: b, then c, then a, then d. Continue must take the last 3.
-    insert_event(&conn, 1000, "write", Some(f4), Some(1), "C:/api/d.rs", Some(10));
-    insert_event(&conn, 1100, "write", Some(f1), Some(1), "C:/api/a.rs", Some(10));
-    insert_event(&conn, 1200, "write", Some(f3), Some(1), "C:/api/c.rs", Some(10));
-    insert_event(&conn, 1300, "write", Some(f2), Some(1), "C:/api/b.rs", Some(10));
+    insert_event(
+        &conn,
+        1000,
+        "write",
+        Some(f4),
+        Some(1),
+        "C:/api/d.rs",
+        Some(10),
+    );
+    insert_event(
+        &conn,
+        1100,
+        "write",
+        Some(f1),
+        Some(1),
+        "C:/api/a.rs",
+        Some(10),
+    );
+    insert_event(
+        &conn,
+        1200,
+        "write",
+        Some(f3),
+        Some(1),
+        "C:/api/c.rs",
+        Some(10),
+    );
+    insert_event(
+        &conn,
+        1300,
+        "write",
+        Some(f2),
+        Some(1),
+        "C:/api/b.rs",
+        Some(10),
+    );
 
     conn.execute(
         "INSERT INTO sessions(id, start, end, project_id, label) VALUES (10, 1000, 1300, 1, 'api')",
@@ -156,7 +186,10 @@ fn project_cards_and_view_show_files_sessions_continue_and_notes() {
     assert_eq!(cards[0].id, 1, "the alive project ranks first");
     assert_eq!(cards[0].files, 4);
     assert_eq!(cards[0].sessions, 1);
-    assert!(cards[0].last_alive >= 1300, "an inbox note also counts as project activity");
+    assert!(
+        cards[0].last_alive >= 1300,
+        "an inbox note also counts as project activity"
+    );
 
     let view = projects::view(&conn, 1).unwrap().expect("project 1 exists");
     assert_eq!(view.card.name, "api");
@@ -193,15 +226,30 @@ fn an_inbox_note_is_searchable_at_once_and_lands_in_the_month_file() {
     let hits = timeline::search(&conn, "lantern", 10).unwrap();
     assert_eq!(hits.len(), 1, "the note is searchable at once");
     assert!(hits[0].path.ends_with(".md"));
-    assert!(hits[0].snippet.contains("<mark>lantern</mark>"), "{}", hits[0].snippet);
+    assert!(
+        hits[0].snippet.contains("<mark>lantern</mark>"),
+        "{}",
+        hits[0].snippet
+    );
 
     // A second note in the same month is one file, one row, still searchable.
     inbox::capture(&conn, &data, "second line about the harbor", Some(1)).unwrap();
+    assert_eq!(
+        db::live_count(&conn).unwrap(),
+        1,
+        "the note file is counted once in the cached live count"
+    );
     assert_eq!(timeline::search(&conn, "harbor", 10).unwrap().len(), 1);
-    assert_eq!(timeline::search(&conn, "lantern", 10).unwrap().len(), 1, "the first line is still there");
+    assert_eq!(
+        timeline::search(&conn, "lantern", 10).unwrap().len(),
+        1,
+        "the first line is still there"
+    );
     let view = projects::view(&conn, 1).unwrap().unwrap();
     assert_eq!(view.notes.len(), 2);
-    assert!(view.notes.contains(&"remember the blue lantern".to_string()));
+    assert!(view
+        .notes
+        .contains(&"remember the blue lantern".to_string()));
 }
 
 #[test]
@@ -230,7 +278,11 @@ fn wake_keeps_five_cards_and_writes_the_history() {
     let kept_cards = wake::kept(&conn, 10).unwrap();
     assert_eq!(kept_cards.len(), 1);
     assert_eq!(kept_cards[0].id, cards[0].id);
-    assert_eq!(wake::queue(&conn, 10).unwrap().len(), 4, "snoozed cards wait for their due time");
+    assert_eq!(
+        wake::queue(&conn, 10).unwrap().len(),
+        4,
+        "snoozed cards wait for their due time"
+    );
 
     // The snooze comes back after 30 days, not before.
     let due_now = wake::due(&conn, now, 10).unwrap();
@@ -245,19 +297,33 @@ fn wake_keeps_five_cards_and_writes_the_history() {
     let third = wake::answer(&conn, snoozed_id, wake::Answer::Snooze, now + 62 * DAY).unwrap();
     assert!(third.starts_with("third snooze"));
     let state: String = conn
-        .query_row("SELECT state FROM wake WHERE id = ?1", params![snoozed_id], |r| r.get(0))
+        .query_row(
+            "SELECT state FROM wake WHERE id = ?1",
+            params![snoozed_id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(state, "dropped");
     let snoozes: i64 = conn
-        .query_row("SELECT snoozes FROM wake WHERE id = ?1", params![snoozed_id], |r| r.get(0))
+        .query_row(
+            "SELECT snoozes FROM wake WHERE id = ?1",
+            params![snoozed_id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(snoozes, 3);
 
     let history = wake::history(&conn, 10).unwrap();
-    assert_eq!(history.len(), 3, "kept, let go, and the third-snooze let go");
+    assert_eq!(
+        history.len(),
+        3,
+        "kept, let go, and the third-snooze let go"
+    );
     assert!(history.iter().all(|h| h.decided_at.is_some()));
     assert!(history.iter().any(|h| h.state == "kept"));
-    assert!(history.iter().any(|h| h.state == "dropped" && h.snoozes == 3));
+    assert!(history
+        .iter()
+        .any(|h| h.state == "dropped" && h.snoozes == 3));
 }
 
 #[test]

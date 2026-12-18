@@ -43,6 +43,7 @@ Budgets live in `bench/budgets.toml`. That file is the only copy. Why each numbe
 | Search/rank fix | 2026-12-16 | — (not re-measured) | — (not re-measured) | — | 0.73 ms p95 on 1M (0.56 ms p50; 500 queries; before: 179.94 / 98.23 ms), 100k gates 0.82–7.69 ms p95 | 100k gates 5.15–11.42 s cold / 1.67–2.57 s warm | 10.25 MB | bounded search walk (50 hits from ranked rows; exact FTS5 fallback) and rank in one transaction with cached statements: rank 1M 23,831 → 10,040 ms, 100k 2,617 → 496 ms; 30-query p95 1M 49.22 → 0.92 ms; tests 115 pass; three gates 12/12; see "1M search and rank after the bounded walk" |
 | Search/rank audit fixes | 2026-12-16 | — (not re-measured) | — (not re-measured) | — | 0.84 ms p95 on 1M (0.58 ms p50; 500 word queries; 30-query p95 0.72 ms; edge 0.19–51.46 ms), 100k gates 1.41–1.74 ms p95 | 100k gates 5.07–5.58 s cold / 1.54–1.62 s warm | 10.26 MB | match-list path for non-ASCII/underscore and cap misses, FTS5 probe walk for dense non-ASCII/underscore, cached project-best query in rank, six edge queries in `filex-bench search`; tests 120 pass; three final gates 12/12; see "1M search and rank after the bounded walk" fact 5 |
 | Rank loop | 2026-12-16 | — (not re-measured) | — | — | — (rank only) | 100k gates 4.36–4.53 s cold / 0.96–0.97 s warm | 10.25 MB | project best computed in the file loop, file scan in id order, file score copy updated in the same loop, one cached rank upsert statement; seven 100k A/B pairs: rank old median 622.6 ms → new 489.1 ms (final three pairs 629.1 → 502.0 ms); 1M not re-run; tests 121 pass; three clean final gates 12/12; see "Rank rescore follow-up" |
+| 1M app pass | 2026-12-18 | 162–234 ms in earlier final-build probes; final six loaded probes 199–442 ms (2 over 300) | 67.5–84.8 MB in final six probes (0 of 12 readings over 90); earlier same-build probes 90.2–94.9 MB; down from 79.9–101.6 MB | — | 1M p50 0.60 / p95 0.69 ms, 30-query p95 0.66 ms; 100k loaded gates p50 0.57–1.10 / p95 0.64–2.00 ms | 1M fresh scan 188.21 s cold / 29.97 s warm under 2–2.8x load (morning prior build 68.46 / 14.79 s); 100k gates 4.37–10.21 s cold / 1.57–2.03 s warm, all pass 180 s | 10.28 MB | cached live count, project score cache with `projects_today`/`projects_alive` indexes, overlapped warm read; Today read 2–9 ms (was 16–27 ms), load 2–5 ms (was 33–40); warm open still misses (same-state A/B old 380–384 → new 256–284 ms; morning 117–296 ms); rank 8.25 s loaded (morning 4.28 s); Timeline p95 1.672 ms, 0 duplicates; 129 tests; three gates 12/12; see "1M app pass" |
 
 ## W0 detail — 14 December 2026
 
@@ -787,6 +788,81 @@ Facts from this pass:
    load, not the final build; the clean runs above are the record. No budget
    number changed.
 
+## 1M app pass: cached counts, project scores and overlapped open — 18 December 2026
+
+Machine: this PC, release build (rustc 1.100.1). The 1M corpus stayed at
+`%TEMP%\filex-1m` (1,000,000 files, 20,000 projects). Outside load rose during
+this pass: the PC ran about 2–2.8x slower late than in the morning. The fresh
+1M scan, rank and gate runs below were taken under that load; the morning
+figures from the same day are listed for comparison. No budget number
+changed.
+
+| Measure | Value | How |
+|---|---|---|
+| Fresh 1M scan, final build | 188.21 s cold / 29.97 s warm, 1,000,000 added, 0 missing; the same corpus took 68.46 / 14.79 s in the morning on the build before the project score cache, and the PC ran 2–2.8x slower here | `filex-bench scan --home <1M home>` |
+| 1M search, final build | 500 queries: p50 0.60 ms, p95 0.69 ms, p99 0.76 ms, max 1.61 ms, 50.0 hits; edges: sparse 4.29, medium 5.96, zero 4.52, `flint_cloud` 40.60, non-ASCII zero 0.13, dense non-ASCII 17.65 ms | `filex-bench search --queries 500` |
+| 1M 30-query set, final build | 30 of 30 sensible, p95 0.66 ms | `filex-bench queries` |
+| 1M rank, final build | 8,254.1 ms for 1,020,000 rows; morning prior build 4,275.9 ms (about 1.9x slower PC by this run) | `filex-bench rank` |
+| 1M Timeline, final build | 200 pages of 200 rows: 40,000 rows, 0 duplicates, p50 1.030 ms, p95 1.672 ms, max 2.401 ms (budget 8 ms met) | `filex-bench timeline --pages 200` on a copy of the index as `timeline.db` |
+| 1M window memory, final build | final six probes: 67.5–83.1 MB cold and 69.4–84.8 MB warm, 0 of 12 readings over 90 MB; earlier same-build probes reached 90.2–94.9 MB, so the 90 MB budget still misses in some runs; before this pass 79.9–101.6 MB (3 of 6 over) | headless `Filex.exe` probe, 1M copy, clock jobs stamped, no input |
+| 1M app timing, final build | load 2–5 ms (was 33–40 ms); Today read 2–9 ms (was 16–27 ms after `last_alive`, 53–55 ms before); final six probes warm 263–388 ms plus one 1,262 ms stall; morning probes on this build 117–296 ms; same-state A/B: old 380–384 ms → new 256–284 ms (GPU attach 220–263 ms on both); cold first frame 199–442 ms in the loaded final six (two over 300), 162–234 ms in earlier final-build probes (A/B 175 / 190) | same probes; `FILEX_TIMING=1` marks; old binary built from `fb09c33` |
+| 100k gates, final build, three loaded runs | 12 checks, 0 failed each: scan 10.21 / 4.37 / 6.13 s cold and 1.57 / 1.63 / 2.03 s warm; search p50 1.02 / 0.57 / 1.10 ms, p95 2.00 / 0.64 / 1.70 ms; watch 0 lost, 0 deleted, 2.1 / 2.2 / 3.1 ms; timeline p95 1.605 / 0.500 / 0.321 ms; binary 10.28 MB. Morning clean gates on the prior build: 3.85 / 3.77 / 3.78 s cold, 0.87 / 1.04 / 0.92 s warm, search 0.57–0.58 / 0.73–0.79 ms, timeline 0.184–0.194 ms, watch 1.2–1.3 ms | `filex-bench gate` |
+| Tests and binary | 129 tests pass (115 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI); `Filex.exe` is 10,781,184 bytes = 10.28 MB (budget 12 MB) | `cargo test --workspace`, `ls -l` |
+
+Facts from this pass:
+
+1. **The live file count is cached.** Each app open ran a 29 ms `COUNT(*)`
+   scan over `files_missing_seen` at 1M files. The value now lives in
+   `meta['files.live_count']`; an older database gets it once on open. Writers
+   move it by the rows they really add, hide or bring back: folder, file and
+   row changes in `watch.rs`, capture upserts in `inbox.rs`, revive rows in
+   `undo.rs`. A full scan recounts exactly before its transaction commits.
+   Tests cover the cache rebuild, corrupt and missing values, and writer
+   deltas. Undo runs its file-row change, count delta, ledger line and done
+   marker in one transaction, so a failed undo rolls both back; a new test
+   checks that rollback.
+2. **Today walks a project-score index instead of sorting the whole table.**
+   The old Today query joined 20,000 projects to rank, sorted them, then built
+   cards; it touched the projects table on every open, and a no-Today probe
+   showed it added 8–18 MB of working set. `projects.score` now holds a copy
+   of the project's rank score, written by `rank::rescore` with the rank row;
+   an older database gets the column and one-time fill from `rank` on open.
+   `projects_today(score DESC, COALESCE(last_alive, created_at) DESC, name)`
+   serves the card order and `projects_alive(COALESCE(last_alive, created_at))`
+   serves the alive count; the query plan uses covering index scans. Cards,
+   `card_by_id` and palette project hits read `projects.score`; cards are
+   built only for the 26 shown. Today read fell to 2–9 ms.
+3. **A warm open reads data while the GPU session attaches.** The rows and
+   Today snapshot are read on a worker started before `request_windowing`; the
+   main thread joins after the GPU attach. The cold loader already did this
+   before the first frame. `load_ms` still covers open, schema check and rows.
+   On the same slow GPU state, old 380–384 ms vs new 256–284 ms (load 33 → 2
+   ms). Morning probes on this build were 117–296 ms, so warm open still missed
+   before the afternoon load rose; the earlier pass on the rebuilt index
+   measured 183–185 ms.
+4. **Window memory is still an intermittent miss.** The final six probes all
+   stayed under 90 MB (67.5–84.8 MB), but earlier probes on the same build
+   reached 90.2–94.9 MB. The extra 8–18 MB from the old Today scan is gone;
+   the remaining spread appears during GPU attach and window creation and
+   moves with machine state. Before this pass: 79.9–101.6 MB, 3 of 6 over.
+   The 100k control was 62.5–69.5 MB (16 Dec).
+5. **Warm open still misses, and the GPU attach floor varies with the PC.**
+   Probes on this build saw GPU attach at about 100 ms in the morning and
+   220–260 ms in the loaded afternoon (an empty database also took 180–224 ms
+   warm in the afternoon). In the same-state A/B the new build cut 124 ms from
+   warm open but stayed over the 100 / 40 ms budget. Keeping the GPU session
+   would hold about 56 MB in the tray against its 40 MB budget. Do not change
+   the budget without a written reason here.
+6. **The loaded runs are outside load, not a code regression.** Morning clean
+   gates (prior build) passed 12/12 with scan 3.77–3.85 s cold / 0.87–1.04 s
+   warm and search p95 0.73–0.79 ms. The final build's three gate runs under
+   load also passed 12/12, with scan up to 10.21 s cold and timeline p95 up to
+   1.605 ms. The fresh 1M scan and rank ran about 2–2.8x slower than the
+   morning; the same 1M Timeline p95 stayed within 0.4% (1.671 → 1.672 ms).
+   Old-schema migration on a 1M copy was measured once in this pass: adding
+   `projects.score` and the two project indexes took 43 ms in `load_ms` on the
+   first open of the older 1M copy (one run, not a benchmark).
+
 ## Budget changes
 
 Every change to a budget needs an entry here, with a reason.
@@ -812,3 +888,4 @@ Every change to a budget needs an entry here, with a reason.
 - 2026-12-16: no number changed in the search and rank audit follow-up. Tests 120 pass. Final build on the same 1M index: 500 word queries p50 0.58 / p95 0.84 ms (50 hits each), 30-query p95 0.72 ms (30 of 30 sensible); edge medians sparse path 4.41 ms, medium prefix 5.81 ms, zero 4.55 ms, non-ASCII zero 0.19 ms, dense non-ASCII 18.72 ms, underscore phrase 51.46 ms (4,124 matches; over 50 ms, named in the limits); rank 11,696.7 ms on a warm rerun (19,097.2 ms first run with cold pages); CLI output identical old/new on 10 queries. Three final release gates: 12 checks, 0 failed each (scan 5.58 / 5.17 / 5.07 s cold and 1.55 / 1.62 / 1.54 s warm; search p50 0.78 / 1.08 / 1.06 ms, p95 1.51 / 1.41 / 1.74 ms; timeline p95 0.494 / 0.341 / 0.359 ms; watch 0 lost, 1.7 / 4.5 / 2.5 ms; binary 10.26 MB). The 20 / 50 ms budgets are met on the 500-query word set at 1M; cold start, warm open and window memory still miss (Today-cap build); Timeline and old-schema migration on 1M still not measured. No budget number changed.
 - 2026-12-16: no number changed in the rank follow-up. Tests 121 pass. Seven A/B pairs on fresh 100k copies: rank old 563.1–662.7 ms (median 622.6) → new 447.6–504.3 ms (median 489.1); final three pairs 622.6–662.7 → 489.1–504.2 ms. 1M rank not re-run (index removed; last 1M readings 10.04 s A/B and 11.70 s warm rerun). Nineteen release gates on 16 Dec pass 12 of 12; latest three clean on the rank build: scan 4.53 / 4.36 / 4.38 s cold and 0.97 / 0.96 / 0.97 s warm; search p50 0.63–0.64 ms / p95 0.90–0.94 ms; timeline p95 0.159–0.218 ms; watch 0 lost, 1.5–1.7 ms; binary 10.25 MB. Three earlier gates on the rank build ran under outside load (about 60% CPU) and also passed 12 of 12. No budget number changed.
 - 2026-12-18: no number changed in the 1M re-run, Today cache and edge walk. Tests 125 pass. Three clean release gates on the final build pass 12 of 12 each: scan 3.85 / 3.77 / 3.78 s cold and 0.87 / 1.04 / 0.92 s warm; search p50 0.57–0.58 ms / p95 0.73–0.79 ms; watch 0 lost, 0 deleted, 1.2–1.3 ms to ledger; timeline p95 0.184–0.194 ms; binary 10.26 MB. Loaded gates also passed 12 of 12 with slower numbers. Rebuilt 1M index (final build): scan 87.67 s cold / 15.21 s warm, 1,000,000 added, 0 missing; search 500-query p50 0.59–0.60 / p95 0.70–0.71 ms, 30-query p95 0.83 ms (30 of 30 sensible), edge `flint_cloud` 37.16–37.58 ms in two clean runs (was 51.46 ms; one loaded run 68.51 ms); rank 4,272.9 ms for 1,020,000 rows (was 10.04 s A/B and 11.70 s warm rerun); Timeline 200 pages of 200 rows over 1M events p95 1.671 ms, 0 duplicates; Today load 22 ms (was 53–55 ms); app cold start 199–218 ms (meets 300 ms), warm open 183–185 ms (misses 100 / 40 ms), window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over). Cold start is the one 1M app budget that moved from miss to pass; warm open and memory stay misses. No budget number changed.
+- 2026-12-18: no number changed in the 1M app pass (cached live count, project score cache, overlapped warm read). Tests 129 pass. Three loaded release gates on the final build pass 12 of 12 each (scan 10.21 / 4.37 / 6.13 s cold, 1.57 / 1.63 / 2.03 s warm; search p50 0.57–1.10 / p95 0.64–2.00 ms; timeline p95 0.321–1.605 ms; watch 0 lost, 2.1–3.1 ms; binary 10.28 MB). Fresh 1M index on the final build under 2–2.8x outside load: scan 188.21 s cold / 29.97 s warm, search p50 0.60 / p95 0.69 ms, 30-query p95 0.66 ms, rank 8,254.1 ms, Timeline p95 1.672 ms with 0 duplicates. App final six probes: memory 67.5–84.8 MB (0 of 12 readings over 90; earlier same-build probes 90.2–94.9 MB), Today read 2–9 ms (was 16–27 ms), load 2–5 ms (was 33–40 ms), warm open still misses (same-state A/B old 380–384 → new 256–284 ms; morning probes 117–296 ms; final loaded probes 263–388 ms plus one 1,262 ms stall), cold 199–442 ms in the loaded final six (two over 300; earlier final-build probes 162–234 ms). No budget number changed.

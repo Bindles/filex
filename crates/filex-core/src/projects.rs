@@ -2,8 +2,7 @@
 
 use crate::db;
 use anyhow::Result;
-use rusqlite::{params, Connection};
-use std::collections::HashSet;
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 
 /// Folders that never hold a project root we care about.
@@ -213,9 +212,8 @@ pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
                 COALESCE(p.last_alive, p.created_at),
                 (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.missing = 0),
                 (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
-                COALESCE(r.score, 0)
-         FROM projects p
-         LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id",
+                p.score
+         FROM projects p",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(ProjectCard {
@@ -234,60 +232,122 @@ pub fn cards(conn: &Connection) -> Result<Vec<ProjectCard>> {
     Ok(cards)
 }
 
-/// The Today bands in one pass: the top `continue_limit` projects, up to
-/// `alive_limit` more whose latest event is at or after `alive_cutoff`, and
-/// how many alive projects do not fit in the band. File and session counts
-/// are read only for the cards shown, so hidden projects do not read them.
-/// The project list reads the cached last-alive and one rank join.
-pub fn today_cards(
-    conn: &Connection,
-    continue_limit: usize,
-    alive_cutoff: i64,
-    alive_limit: usize,
-) -> Result<(Vec<ProjectCard>, Vec<ProjectCard>, usize)> {
+/// One card with its file and session counts. Today reads this only for the
+/// cards it shows.
+fn card_by_id(conn: &Connection, id: i64) -> Result<Option<ProjectCard>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.name, p.root, p.marker,
                 COALESCE(p.last_alive, p.created_at),
-                COALESCE(r.score, 0)
+                (SELECT COUNT(*) FROM files f WHERE f.project_id = p.id AND f.missing = 0),
+                (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
+                p.score
          FROM projects p
-         LEFT JOIN rank r ON r.target_kind = 'project' AND r.target_id = p.id",
+         WHERE p.id = ?1",
     )?;
-    let mut cards: Vec<ProjectCard> = stmt
-        .query_map([], |row| {
+    Ok(stmt
+        .query_row(params![id], |row| {
             Ok(ProjectCard {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 root: row.get(2)?,
                 marker: row.get(3)?,
                 last_alive: row.get(4)?,
-                files: 0,
-                sessions: 0,
-                score: row.get(5)?,
+                files: row.get::<_, i64>(5)? as usize,
+                sessions: row.get::<_, i64>(6)? as usize,
+                score: row.get(7)?,
             })
-        })?
+        })
+        .optional()?)
+}
+
+/// The Today bands: the top `continue_limit` projects in the one card order,
+/// up to `alive_limit` more whose latest event is at or after `alive_cutoff`,
+/// and how many alive projects do not fit in the band. File and session counts
+/// are read only for the cards shown. The order runs in SQL over the
+/// `projects_today` index; the alive count reads the small `projects_alive`
+/// index. A card (with its four strings) is built only for the cards shown,
+/// so 20,000 projects do not allocate 20,000 cards or touch the table on open.
+pub fn today_cards(
+    conn: &Connection,
+    continue_limit: usize,
+    alive_cutoff: i64,
+    alive_limit: usize,
+) -> Result<(Vec<ProjectCard>, Vec<ProjectCard>, usize)> {
+    const ORDER: &str = "ORDER BY p.score DESC,
+                                  COALESCE(p.last_alive, p.created_at) DESC,
+                                  p.name ASC";
+    // One sort of the ids. When the projects just after Continue are all
+    // alive this fills both bands; otherwise one filtered sort finds the rest.
+    let take = continue_limit.saturating_add(alive_limit);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT p.id, COALESCE(p.last_alive, p.created_at)
+         FROM projects p
+         {ORDER}
+         LIMIT ?1"
+    ))?;
+    let top: Vec<(i64, i64)> = stmt
+        .query_map(params![take as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    sort_cards(&mut cards);
-    let mut continue_cards: Vec<ProjectCard> = cards.iter().take(continue_limit).cloned().collect();
-    let taken: HashSet<i64> = continue_cards.iter().map(|card| card.id).collect();
-    let mut alive: Vec<ProjectCard> = Vec::new();
-    let mut alive_more = 0usize;
-    for card in cards
-        .into_iter()
-        .filter(|card| card.last_alive >= alive_cutoff && !taken.contains(&card.id))
-    {
-        if alive.len() < alive_limit {
-            alive.push(card);
-        } else {
-            alive_more += 1;
+    let continue_ids: Vec<i64> = top.iter().take(continue_limit).map(|(id, _)| *id).collect();
+    let mut alive_ids: Vec<i64> = top
+        .iter()
+        .skip(continue_limit)
+        .filter(|(_, alive)| *alive >= alive_cutoff)
+        .map(|(id, _)| *id)
+        .collect();
+    if alive_ids.len() < alive_limit {
+        let mut sql = String::from(
+            "SELECT p.id
+             FROM projects p
+             WHERE COALESCE(p.last_alive, p.created_at) >= ?1",
+        );
+        if !continue_ids.is_empty() {
+            let marks = vec!["?"; continue_ids.len()].join(",");
+            sql.push_str(&format!(" AND p.id NOT IN ({marks})"));
+        }
+        sql.push(' ');
+        sql.push_str(ORDER);
+        sql.push_str(&format!(" LIMIT ?{}", continue_ids.len() + 2));
+        let mut values: Vec<i64> = Vec::with_capacity(continue_ids.len() + 2);
+        values.push(alive_cutoff);
+        values.extend(continue_ids.iter().copied());
+        values.push(alive_limit as i64);
+        let mut alive_stmt = conn.prepare(&sql)?;
+        alive_ids = alive_stmt
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+    }
+    // Count every alive project that is not in Continue, shown or hidden.
+    let mut count_sql = String::from(
+        "SELECT COUNT(*) FROM projects p
+         WHERE COALESCE(p.last_alive, p.created_at) >= ?1",
+    );
+    if !continue_ids.is_empty() {
+        let marks = vec!["?"; continue_ids.len()].join(",");
+        count_sql.push_str(&format!(" AND p.id NOT IN ({marks})"));
+    }
+    let mut count_values: Vec<i64> = Vec::with_capacity(continue_ids.len() + 1);
+    count_values.push(alive_cutoff);
+    count_values.extend(continue_ids.iter().copied());
+    let alive_total: i64 = conn.query_row(
+        &count_sql,
+        rusqlite::params_from_iter(count_values.iter()),
+        |row| row.get(0),
+    )?;
+    let alive_more = (alive_total.max(0) as usize).saturating_sub(alive_ids.len());
+    let mut continue_cards = Vec::with_capacity(continue_ids.len());
+    for id in &continue_ids {
+        if let Some(card) = card_by_id(conn, *id)? {
+            continue_cards.push(card);
         }
     }
-    let mut files_stmt =
-        conn.prepare("SELECT COUNT(*) FROM files WHERE project_id = ?1 AND missing = 0")?;
-    let mut sessions_stmt =
-        conn.prepare("SELECT COUNT(*) FROM sessions WHERE project_id = ?1")?;
-    for card in continue_cards.iter_mut().chain(alive.iter_mut()) {
-        card.files = files_stmt.query_row([card.id], |r| r.get::<_, i64>(0))? as usize;
-        card.sessions = sessions_stmt.query_row([card.id], |r| r.get::<_, i64>(0))? as usize;
+    let mut alive = Vec::with_capacity(alive_ids.len());
+    for id in &alive_ids {
+        if let Some(card) = card_by_id(conn, *id)? {
+            alive.push(card);
+        }
     }
     Ok((continue_cards, alive, alive_more))
 }
@@ -389,10 +449,7 @@ pub fn view(conn: &Connection, project_id: i64) -> Result<Option<ProjectView>> {
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let majority_writer = writers
-        .iter()
-        .find(|group| group.share > 0.5)
-        .cloned();
+    let majority_writer = writers.iter().find(|group| group.share > 0.5).cloned();
 
     Ok(Some(ProjectView {
         card,

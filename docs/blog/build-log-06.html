@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 06: the 1M app pass — faster reads, a smaller Today — Filex</title>
+<meta name="description" content="The 1M app pass: cached live file count, a project score index for Today, an overlapped warm read, and what still misses in warm open and window memory.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/build-log-06.html">
+<meta property="og:title" content="Build log 06: the 1M app pass — faster reads, a smaller Today">
+<meta property="og:description" content="Cached counts, a project score index, an overlapped warm read, and the honest numbers on the two remaining 1M app misses.">
+<meta property="og:type" content="article">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 06</p>
+    <h1>The 1M app pass: faster reads, a smaller Today.</h1>
+    <p class="meta">18 December 2026 &middot; 8 minutes &middot; Bindles</p>
+
+    <p>Build log 05 left two measured app misses at 1,000,000 files. Warm open took 183&ndash;185 ms against a 100 ms last-screen and 40 ms first-frame budget. Window working set was 79.9&ndash;101.6 MB against a 90 MB budget, with 3 of 6 readings over. This pass makes three app changes to the read path, rebuilds the 1M index, and records what still misses. No budget value changed.</p>
+
+    <p class="note"><strong>At a glance:</strong> 129 tests pass and three release gate runs on the final build pass 12 of 12 checks each. On a fresh 1M index, search is p50 0.60 ms / p95 0.69 ms, the 30-query set passes 30 of 30 (p95 0.66 ms), and Timeline pages at p95 1.672 ms with 0 duplicates. The fresh 1M scan and rank ran about 2&ndash;2.8x slower than the morning because outside load rose: scan 188.21 s cold / 29.97 s warm, rank 8,254.1 ms. In the app, row load fell to 2&ndash;5 ms (was 33&ndash;40 ms) and Today read to 2&ndash;9 ms (was 16&ndash;27 ms). Memory in the final six probes was 67.5&ndash;84.8 MB, 0 of 12 readings over 90 MB; earlier probes on the same build reached 90.2&ndash;94.9 MB, so memory is still an intermittent miss. Warm open still misses: a same-state A/B on the slow afternoon GPU state cut it from 380&ndash;384 ms to 256&ndash;284 ms; morning probes were 117&ndash;296 ms.</p>
+
+    <p class="note"><strong>On this page:</strong> <a href="#changes">Three app changes and a probe safeguard</a> &middot; <a href="#measured">What it measured</a> &middot; <a href="#still-misses">What still misses</a> &middot; <a href="#not-measured">What was not measured</a> &middot; <a href="#road-to-1-0">Where 1.0 stands</a> &middot; <a href="#check-it-yourself">How to check it yourself</a></p>
+
+    <h2 id="changes">Three app changes and a probe safeguard</h2>
+    <p><strong>1. The live file count is cached.</strong> Every app open ran a <code>COUNT(*)</code> over 1,000,000 entries of the <code>files_missing_seen</code> index. That took about 29 ms on the 1M index. The value now lives in <code>meta['files.live_count']</code>. An older database gets the value once on open. Writers move it by the rows they really add, hide or bring back: folder, file and row changes in the watcher, capture upserts in the inbox, and revive rows in undo. A full scan recounts the exact value before its transaction commits. Tests cover the cache rebuild, corrupt and missing values, and the writer deltas. Undo now runs its file-row change, count delta, ledger line and done marker in one transaction, so a failed undo rolls both back; a test covers that rollback.</p>
+
+    <p><strong>2. Today walks a project score index.</strong> The old Today query joined all 20,000 projects to the rank table, sorted them, then built a card for each result. A probe with Today turned off showed that this query added 8&ndash;18 MB of working set on every open. Now <code>projects.score</code> holds a copy of each project's rank score. <code>rank::rescore</code> writes the copy with the project's rank row, and an older database gets the column and a one-time fill from <code>rank</code> on open. Two small indexes serve Today: <code>projects_today</code> on <code>(score DESC, COALESCE(last_alive, created_at) DESC, name)</code> for the card order, and <code>projects_alive</code> on <code>COALESCE(last_alive, created_at)</code> for the alive count. The query plan uses covering index scans. Cards are still built only for the 26 shown, and the Projects screen and palette read the same cached score. Today read fell from 16&ndash;27 ms to 2&ndash;9 ms; the query itself no longer touches the whole projects table.</p>
+
+    <p><strong>3. A warm open reads data while the GPU session attaches.</strong> On a warm open from the tray, the rows and the Today snapshot are now read on a worker thread started before the GPU session is requested. The main thread joins that worker after the GPU attach. The cold start already read its rows and Today on a loader thread while the platform started. <code>load_ms</code> still covers opening the index, the schema check and the row read. On the same slow GPU state the old binary took 380&ndash;384 ms and the new one 256&ndash;284 ms; the data load fell from 33 ms to 2 ms.</p>
+
+    <p><strong>Probe safeguard: input stays away from the test window.</strong> This PC is a desktop the user also uses. Two early probes changed screen because a keystroke reached the test window. The local test probe now disables input on the Filex window after the first frame, and checks the line log for any stray screen loads. The probe is a measurement script kept outside the repo; it is not a product change. All numbers below come from clean probes with no extra screen load.</p>
+
+    <h2 id="measured">What it measured</h2>
+    <p>Measurements ran on one Windows 11 PC on 18 December 2026, release build. The 1M corpus is 1,000,000 files across 20,000 projects. Outside load rose during the afternoon, so the fresh 1M scan, rank and gate runs are slower than the morning runs; both are listed. The machine ran about 2&ndash;2.8x slower late in the day.</p>
+    <ul>
+      <li><strong>Fresh 1M scan on the final build:</strong> 188.21 s cold / 29.97 s warm, 1,000,000 added, 0 missing. The same corpus took 68.46 / 14.79 s in the morning on the build before the project score cache. Cold means an empty index and a warm page cache, not a flushed disk.</li>
+      <li><strong>1M search on the final build:</strong> 500 word queries p50 0.60 ms / p95 0.69 ms / p99 0.76 ms / max 1.61 ms, 50.0 hits each. Edge queries: sparse 4.29 ms, medium prefix 5.96 ms, zero-hit 4.52 ms, <code>flint_cloud</code> 40.60 ms, non-ASCII zero 0.13 ms, dense non-ASCII 17.65 ms. The 30-query set: 30 of 30 sensible, p95 0.66 ms.</li>
+      <li><strong>1M rank on the final build:</strong> 8,254.1 ms for 1,020,000 rows. The morning run on the prior build took 4,275.9 ms, so this run was about 1.9x slower with the PC load.</li>
+      <li><strong>1M Timeline on the final build:</strong> 200 pages of 200 rows over 1,000,000 events: 40,000 rows, 0 duplicates, p50 1.030 ms, p95 1.672 ms, max 2.401 ms. The morning run on the prior build was p50 0.870 ms, p95 1.512 ms, max 1.670 ms.</li>
+      <li><strong>1M window memory, final six probes on the final build:</strong> 67.5&ndash;83.1 MB cold and 69.4&ndash;84.8 MB warm, 0 of 12 readings over 90 MB. Earlier probes on the same build reached 91.1 MB cold and 94.9 MB cold / 90.3 MB warm, so the budget still misses in some runs. Before this pass the range was 79.9&ndash;101.6 MB with 3 of 6 readings over.</li>
+      <li><strong>1M app timing on the final build:</strong> load 2&ndash;5 ms (was 33&ndash;40 ms), Today read 2&ndash;9 ms (was 16&ndash;27 ms after the last-alive cache, 53&ndash;55 ms before). Morning probes on this build: cold first frame 162&ndash;180 ms, warm open 117&ndash;296 ms. Same-state A/B under the slow afternoon GPU attach: old 380&ndash;384 ms, new 256&ndash;284 ms; GPU attach was 220&ndash;263 ms on both. Final six probes under load: cold 199&ndash;442 ms (two over 300 ms), warm 263&ndash;388 ms plus one 1,262 ms stall.</li>
+      <li><strong>100k gate on the final build, three loaded runs:</strong> 12 of 12 checks pass each. Scan 10.21 / 4.37 / 6.13 s cold and 1.57 / 1.63 / 2.03 s warm; search p50 1.02 / 0.57 / 1.10 ms, p95 2.00 / 0.64 / 1.70 ms; watch 0 lost, 0 deleted, 2.1 / 2.2 / 3.1 ms to ledger; timeline p95 1.605 / 0.500 / 0.321 ms; binary 10.28 MB. The morning clean gates on the prior build passed 12 of 12 with scan 3.85 / 3.77 / 3.78 s cold and 0.87 / 1.04 / 0.92 s warm, search p50 0.57&ndash;0.58 ms / p95 0.73&ndash;0.79 ms, timeline p95 0.184&ndash;0.194 ms and watch 1.2&ndash;1.3 ms.</li>
+      <li><strong>Tests and binary:</strong> 129 tests pass (115 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI). <code>Filex.exe</code> is 10,781,184 bytes, or 10.28 MB (budget 12 MB).</li>
+    </ul>
+
+    <h2 id="still-misses">What still misses</h2>
+    <p><strong>Warm open still misses 100 / 40 ms.</strong> The data work is now small: 2&ndash;5 ms. Most of the time is GPUI rebuilding the D3D11 device and the window renderer when the window opens again. On this PC, GPU attach alone measured about 100 ms in the quiet morning and 220&ndash;263 ms in the loaded afternoon; an empty database showed the same afternoon slowdown. Keeping the GPU session alive would hold about 56 MB in the tray, over the 40 MB budget. The 100 / 40 ms budgets stay until a design change meets both the warm open and tray budgets.</p>
+    <p><strong>Window memory still misses in some runs.</strong> Six final probes stayed under 90 MB, but earlier probes on the same build reached 94.9 MB. The Today scan is no longer the main cost; the remaining spread appears during GPU attach and window creation and moves with machine state. The 90 MB budget stays.</p>
+    <p><strong>Loaded cold starts can pass 300 ms.</strong> Two of the final six probes took 310 and 442 ms while the PC was loaded; the other four took 199&ndash;234 ms, and earlier final-build probes took 162&ndash;234 ms. The cold budget stays at 300 ms; the quiet-machine result passes, the loaded one does not.</p>
+
+    <h2 id="not-measured">What was not measured</h2>
+    <p>The old-schema migration on 1M was timed once: the first open of the older 1M copy after adding <code>projects.score</code> and the two project indexes took 43 ms in <code>load_ms</code>. That is one run, not a benchmark. Timeline pages use scan events: all share one timestamp and have no sessions, so session joins are not exercised; scroll frames with a person scrolling are not measured. The 30-query set is synthetic. A real full-disk snapshot, a network share for the fallback watcher, the MFT fast path without Administrator, and the MSI install on a clean VM remain open. A second machine, a low-RAM laptop and a battery run were not done.</p>
+
+    <h2 id="road-to-1-0">Where 1.0 stands</h2>
+    <p>All six screens, the engine, the CLI, the watcher, snapshots, Wake, search, Rank and the error paths are built. This pass records both remaining 1M app misses with fresh numbers and cuts the data part of both. What is left is mostly proof, packaging and one more pass on the GPU floor:</p>
+    <ol>
+      <li><strong>Build and sign the MSI, then test install, upgrade and uninstall on a clean VM.</strong> The WiX source and PowerShell scripts are in <code>installer/</code>. This PC has no WiX toolchain and no signing certificate.</li>
+      <li><strong>Warm open and memory at 1M.</strong> Warm open is still over 100 / 40 ms because GPU attach and window setup cost 100&ndash;260 ms depending on PC state; the data read is 2&ndash;9 ms. Memory was 67.5&ndash;84.8 MB in the final six probes, with earlier same-build probes up to 94.9 MB against 90 MB. Budgets are in <a href="https://github.com/Bindles/filex/blob/main/bench/budgets.toml">bench/budgets.toml</a>.</li>
+      <li><strong>Test 30 real queries.</strong> The current 30-query set passes 30 of 30.</li>
+      <li><strong>Run on a second machine, a low-RAM laptop and on battery.</strong> Measure idle CPU, copy-time CPU, two-day memory and all budgets on both machines.</li>
+      <li><strong>Do the accessibility pass.</strong> Narrator, system text scale and contrast on all six screens and the keys sheet.</li>
+      <li><strong>Run the ten-person beta.</strong> Watch install with no help, fix the top five problems by pain, then tag and publish 1.0.</li>
+    </ol>
+    <p>The full queue, the rules that do not change, and a map of the files are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md#10-10-work-queue-and-handoff--16-december-2026">ROADMAP.md section 10</a>. The latest measured truth is in <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>. Budgets live only in <a href="https://github.com/Bindles/filex/blob/main/bench/budgets.toml">bench/budgets.toml</a>, and a budget change needs a written reason in <code>PERF.md</code>.</p>
+
+    <h2 id="check-it-yourself">How to check it yourself</h2>
+    <pre><code>cargo test --workspace
+cargo build --release --workspace
+./target/release/filex-bench.exe gate
+./target/release/filex-bench.exe make --files 1000000 --projects 20000 --home &lt;dir&gt;
+./target/release/filex-bench.exe scan --home &lt;dir&gt;
+./target/release/filex-bench.exe search --queries 500 --home &lt;dir&gt;
+./target/release/filex-bench.exe timeline --pages 200 --home &lt;dir&gt;
+./target/release/filex-bench.exe rank --home &lt;dir&gt;
+./target/release/filex-bench.exe queries --home &lt;dir&gt;</code></pre>
+    <p>Keep the 1M home outside the repo and delete it when done; it is about 2&ndash;3 GB. The gate index is 100,000 files; a full 1M pass takes several minutes to make and scan on this PC.</p>
+
+    <p>More build logs: <a href="one-million-current.html">&larr; Build log 05: the 1M index, re-measured, and two fixes</a> &middot; <a href="index.html">All build logs</a></p>
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

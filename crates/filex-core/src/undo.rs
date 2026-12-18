@@ -82,7 +82,13 @@ fn next_candidate(conn: &Connection) -> Result<Option<Row>> {
     }
 }
 
-fn log_line(conn: &Connection, kind: &str, row: &Row, path: &str, from: Option<&str>) -> Result<()> {
+fn log_line(
+    conn: &Connection,
+    kind: &str,
+    row: &Row,
+    path: &str,
+    from: Option<&str>,
+) -> Result<()> {
     index::add_event(
         conn,
         db::now(),
@@ -141,10 +147,16 @@ fn try_snapshot(conn: &Connection, data_dir: &Path, row: &Row, path: &str) -> Re
 }
 
 fn unmiss(conn: &Connection, path: &str) -> Result<()> {
+    let was_missing: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE lower(path) = lower(?1) AND missing <> 0",
+        params![path],
+        |r| r.get(0),
+    )?;
     conn.execute(
         "UPDATE files SET missing = 0, last_seen = ?1 WHERE lower(path) = lower(?2)",
         params![db::now(), path],
     )?;
+    db::adjust_live(conn, was_missing)?;
     Ok(())
 }
 
@@ -206,7 +218,10 @@ fn restore_from_recycle_bin(original: &str) -> bool {
             let Some((stamp, path)) = parse_recycle_info(&info) else {
                 continue;
             };
-            if path.replace('/', "\\").eq_ignore_ascii_case(&original.replace('/', "\\")) {
+            if path
+                .replace('/', "\\")
+                .eq_ignore_ascii_case(&original.replace('/', "\\"))
+            {
                 let data_name = format!("$R{}", &name[2..]);
                 let data = entry.path().with_file_name(data_name);
                 if data.exists() {
@@ -240,7 +255,7 @@ fn restore_from_recycle_bin(_original: &str) -> bool {
 
 // -------------------------------------------------------------- actions ---
 
-fn undo_delete(conn: &mut Connection, data_dir: &Path, row: &Row) -> Result<UndoOutcome> {
+fn undo_delete(conn: &Connection, data_dir: &Path, row: &Row) -> Result<UndoOutcome> {
     let path = row.path.clone().unwrap_or_default();
     if path.is_empty() {
         return mark_no_copy(conn, row, "(unknown path)", "no path on the ledger line");
@@ -321,14 +336,23 @@ fn undo_move(conn: &Connection, row: &Row) -> Result<UndoOutcome> {
                     "UPDATE files SET path = ?1 WHERE id = ?2",
                     params![updated, id],
                 );
-                let _ = conn.execute("UPDATE files_fts SET path = ?1 WHERE rowid = ?2", params![updated, id]);
+                let _ = conn.execute(
+                    "UPDATE files_fts SET path = ?1 WHERE rowid = ?2",
+                    params![updated, id],
+                );
             }
         }
     } else {
+        let was_missing: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM files WHERE lower(path) = lower(?1) AND missing <> 0",
+            params![new_path],
+            |r| r.get(0),
+        )?;
         conn.execute(
             "UPDATE files SET path = ?1, missing = 0, last_seen = ?2 WHERE lower(path) = lower(?3)",
             params![old_path, db::now(), new_path],
         )?;
+        db::adjust_live(conn, was_missing)?;
         if let Some(id) = row.file_id {
             let _ = conn.execute(
                 "UPDATE files_fts SET path = ?1 WHERE rowid = ?2",
@@ -345,7 +369,7 @@ fn undo_move(conn: &Connection, row: &Row) -> Result<UndoOutcome> {
     })
 }
 
-fn undo_write(conn: &mut Connection, data_dir: &Path, row: &Row) -> Result<UndoOutcome> {
+fn undo_write(conn: &Connection, data_dir: &Path, row: &Row) -> Result<UndoOutcome> {
     let path = row.path.clone().unwrap_or_default();
     if path.is_empty() {
         return mark_no_copy(conn, row, "(unknown path)", "no path on the ledger line");
@@ -365,11 +389,17 @@ fn undo_write(conn: &mut Connection, data_dir: &Path, row: &Row) -> Result<UndoO
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let was_missing: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE lower(path) = lower(?1) AND missing <> 0",
+        params![path],
+        |r| r.get(0),
+    )?;
     conn.execute(
         "UPDATE files SET size = ?1, mtime = ?2, last_seen = ?3, missing = 0
          WHERE lower(path) = lower(?4)",
         params![size, mtime, db::now(), path],
     )?;
+    db::adjust_live(conn, was_missing)?;
     if let Some(id) = row.file_id {
         if index::is_text(&ext) {
             if let Some(body) = index::read_body(Path::new(&path)) {
@@ -389,14 +419,18 @@ fn undo_write(conn: &mut Connection, data_dir: &Path, row: &Row) -> Result<UndoO
 /// Takes back the newest ledger line that has not been undone yet.
 /// Returns `None` when there is nothing left to undo.
 pub fn undo_last(conn: &mut Connection, data_dir: &Path) -> Result<Option<UndoOutcome>> {
-    let Some(row) = next_candidate(conn)? else {
+    // The file-row change, its live-count delta, the undo ledger line and the
+    // done marker all commit together or roll back together. A half-done undo
+    // must not leave the cached live count out of step with `files`.
+    let tx = conn.transaction()?;
+    let Some(row) = next_candidate(&tx)? else {
         return Ok(None);
     };
 
     let outcome = match row.kind.as_str() {
-        "delete" => undo_delete(conn, data_dir, &row)?,
-        "move" | "rename" => undo_move(conn, &row)?,
-        "write" => undo_write(conn, data_dir, &row)?,
+        "delete" => undo_delete(&tx, data_dir, &row)?,
+        "move" | "rename" => undo_move(&tx, &row)?,
+        "write" => undo_write(&tx, data_dir, &row)?,
         other => UndoOutcome {
             message: format!("Nothing to undo for a {other} line."),
             kind: other.to_string(),
@@ -405,7 +439,8 @@ pub fn undo_last(conn: &mut Connection, data_dir: &Path) -> Result<Option<UndoOu
         },
     };
 
-    let done = load_done(conn)?;
-    save_done(conn, done, row.id)?;
+    let done = load_done(&tx)?;
+    save_done(&tx, done, row.id)?;
+    tx.commit()?;
     Ok(Some(outcome))
 }
