@@ -300,13 +300,15 @@ pub fn record(
             return Ok(None);
         }
     }
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO events(ts, kind, source, file_id, project_id, path, writer)
          VALUES (?1, 'open', 'foreground', ?2, ?3, ?4, ?5)",
         params![ts, file_id, project_id, path, process],
     )?;
-    db::touch_project(conn, project_id, ts)?;
-    db::set_meta(conn, "foreground.last", &format!("{ts}|{process}|{file_id}"))?;
+    db::touch_project(&tx, project_id, ts)?;
+    db::set_meta(&tx, "foreground.last", &format!("{ts}|{process}|{file_id}"))?;
+    tx.commit()?;
     Ok(Some((file_id, path)))
 }
 

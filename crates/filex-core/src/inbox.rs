@@ -33,16 +33,19 @@ pub fn capture(
         .with_context(|| format!("open {}", path.display()))?;
     file.write_all(line.as_bytes())?;
 
-    conn.execute(
+    // The note row, its event, the cached project time and the search row go
+    // in one transaction.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO inbox(ts, text, project_id, note_path) VALUES (?1, ?2, ?3, ?4)",
         params![ts, text.trim(), project_id, path.to_string_lossy()],
     )?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO events(ts, kind, source, project_id, path)
          VALUES (?1, 'note', 'user', ?2, ?3)",
         params![ts, project_id, path.to_string_lossy()],
     )?;
-    crate::db::touch_project(conn, project_id, ts)?;
+    crate::db::touch_project(&tx, project_id, ts)?;
 
     // The note file is a row of the index, so search finds it at once and the
     // search row stays keyed by the file id like every other row.
@@ -51,7 +54,7 @@ pub fn capture(
     let size = body.len() as i64;
     // The note file is not under a project root, so its row has no project;
     // the inbox table keeps the project link for the Project screen.
-    conn.execute(
+    tx.execute(
         "INSERT INTO files(fid, path, size, mtime, ext, first_seen, last_seen, missing)
          VALUES (?1, ?2, ?3, ?4, 'md', ?4, ?4, 0)
          ON CONFLICT(path) DO UPDATE SET
@@ -61,12 +64,13 @@ pub fn capture(
              missing = 0",
         params![format!("note:{month}"), path_text, size, ts],
     )?;
-    let file_id: i64 = conn.query_row(
+    let file_id: i64 = tx.query_row(
         "SELECT id FROM files WHERE path = ?1",
         params![path_text],
         |r| r.get(0),
     )?;
-    index::index_fts(conn, file_id, &path_text, &body)?;
+    index::index_fts(&tx, file_id, &path_text, &body)?;
+    tx.commit()?;
 
     Ok(path)
 }

@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS projects (
     confidence  REAL NOT NULL DEFAULT 1.0,
     pinned      INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
-    -- Latest event ts, kept by the events_project_activity trigger.
+    -- Latest event ts, kept by the event writers through db::touch_project.
     last_alive  INTEGER
 );
 
@@ -204,14 +204,28 @@ fn project_activity(conn: &Connection) -> Result<()> {
         }
         found
     };
+    // Add the column and fill it in one transaction, and record that the fill
+    // is done. If an earlier build stopped between the two statements (the
+    // column exists, the marker does not), fill the NULL rows on this open.
+    let tx = conn.unchecked_transaction()?;
     if !has_column {
-        conn.execute_batch(
-            "ALTER TABLE projects ADD COLUMN last_alive INTEGER;
-             UPDATE projects SET last_alive = (
+        tx.execute_batch("ALTER TABLE projects ADD COLUMN last_alive INTEGER")?;
+    }
+    let filled: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'last_alive_filled')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !filled {
+        tx.execute_batch(
+            "UPDATE projects SET last_alive = (
                  SELECT MAX(e.ts) FROM events e WHERE e.project_id = projects.id
-             );",
+             ) WHERE last_alive IS NULL;
+             INSERT INTO meta(key, value) VALUES ('last_alive_filled', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -390,6 +404,24 @@ mod tests {
             })
             .unwrap();
         assert_eq!(one, Some(5));
+
+        // A database left with the column but no fill marker (the old
+        // two-statement migration stopped early) fills its NULL rows on open.
+        conn.execute_batch(
+            "DELETE FROM meta WHERE key = 'last_alive_filled';
+             INSERT INTO projects(id, name, root, created_at) VALUES (4, 'd', 'C:/d', 40);
+             INSERT INTO events(ts, kind, source, project_id) VALUES (80, 'write', 'test', 4);",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        let alive: Vec<Option<i64>> = conn
+            .prepare("SELECT last_alive FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(alive, vec![Some(5), Some(70), None, Some(80)]);
     }
 
     #[test]

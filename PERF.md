@@ -720,16 +720,20 @@ earlier clean runs were 74.1–75.4 s / 14.7–16.7 s. The index after rank is
 | Timeline, 1M events | 200 pages of 200 rows: 40,000 rows, 0 duplicates, p50 0.949 ms, p95 1.671 ms, max 1.987 ms; budget 8 ms met | `filex-bench timeline --pages 200` on a copy of the 1M index as `timeline.db` |
 | Release gates, final build, three clean runs | 12 checks, 0 failed each: scan 3.85 / 3.77 / 3.78 s cold and 0.87 / 1.04 / 0.92 s warm; search p50 0.57–0.58 ms, p95 0.73–0.79 ms; watch 0 lost, 0 deleted, 1.2–1.3 ms to ledger; timeline p95 0.184–0.194 ms; binary 10.26 MB | `filex-bench gate` |
 | Tests | 125 pass: 111 core, 6 gpui-panes, 2 app, 1 crash, 5 CLI (+2 `db` tests for the migration and cache update, +2 `timeline` tests for the match walk and fallback) | `cargo test --workspace` |
-| `Filex.exe` on disk | 10,758,656 bytes = 10.26 MB (budget 12 MB) | `ls -la target/release/filex.exe` |
+| `Filex.exe` on disk | 10,758,656 bytes = 10.26 MB at measurement time; 10,762,240 bytes after the audit follow-up (budget 12 MB) | `ls -la target/release/filex.exe` |
 
 Facts from this pass:
 
 1. **Today caches each project's last event time.** `projects.last_alive` now
    holds the newest event ts per project. An older database gets the column
-   and a one-time fill on open; scan moves the value once per touched project
-   at the end of the scan (not once per file); the watch, undo, snapshot,
-   foreground and inbox paths call `db::touch_project`; two tests cover the
-   migration and the forward-only update. A trigger was tried first and
+   and a one-time fill in one transaction on open; a meta marker records the
+   fill, so a half-applied migration fills its NULL rows on the next open.
+   Event writers move the value forward in the same transaction as the event:
+   the scan once per touched project at the end of the scan (not once per
+   file), `add_event` (used by the journal watcher inside its transaction),
+   the inbox, and the foreground watcher. Undo, snapshots and ledger rows do
+   not write project events. Two tests cover the migration and the
+   forward-only update. A trigger was tried first and
    dropped: in an A/B on the 100k gate index it raised cold scan from
    3.83–4.03 s to 7.33–7.34 s (about 82%), far over the 10% rule. On the
    rebuilt 1M index, 0 of 20,000 projects had a `last_alive` that differed
@@ -746,7 +750,20 @@ Facts from this pass:
    the underscore phrase `flint_cloud` (4,124 matches) fell from 47.71 ms in
    this session and 51.46 ms in the 16 Dec log to 37.16–37.58 ms in two clean
    runs. One run right after a gate under outside load took 68.51 ms; the
-   edge query is not a budget row, but it is still named as a limit.
+   edge query is not a budget row, but it is still named as a limit. If the
+   walk reaches its cap it then runs the id-set join, so that case pays both.
+3. **Audit follow-up after the 18 Dec measurements.** The column add and fill
+   now run in one transaction with a meta marker (`last_alive_filled`), so a
+   half-applied migration fills its NULL rows on the next open. The inbox and
+   foreground writers put their event row and `touch_project` in one
+   transaction, and the scan batch calls `db::touch_project` instead of its
+   own copy of the UPDATE. `cargo test --workspace` passes 125 tests. The
+   rebuilt `Filex.exe` is 10,762,240 bytes = 10.26 MB. One gate run on this
+   audit-fixed build, under outside load, passed 12 of 12 checks (scan 9.18 s
+   cold / 1.72 s warm, search p50 1.06 / p95 1.93 ms, watch 0 lost / 0
+   deleted, 1.1 ms to ledger, timeline p95 1.657 ms, binary 10.26 MB). The
+   1M numbers above were measured before this follow-up; no search order,
+   Today query or scan-project code changed in it.
 3. **1M Timeline is measured.** The bench ran 200 pages of 200 rows over
    1,000,000 events on a copy of the rebuilt index as `timeline.db`: p50
    0.949 ms, p95 1.671 ms, max 1.987 ms, 0 duplicates. These are scan events:

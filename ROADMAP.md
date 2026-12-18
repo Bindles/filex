@@ -617,4 +617,4 @@ and remove them when done. On Windows use Git Bash with POSIX paths.
 - Packaging: `installer/README.md`, `installer/filex.wxs`,
   `installer/install.ps1`, `installer/uninstall.ps1`.
 
-Latest build log for the speed pass: [Build log 04](docs/blog/speed-and-1-0.html).
+Latest build log: [Build log 05](docs/blog/one-million-current.html).

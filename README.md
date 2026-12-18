@@ -4,7 +4,7 @@
 
 Filex is a local-first workspace for Windows. It watches the folders you choose, remembers what you were doing, and asks before anything goes quiet. Your files stay where they are.
 
-[Website](https://filex-9a9bz1.freebuff.site/) · [How it works](https://filex-9a9bz1.freebuff.site/how.html) · [Why](https://filex-9a9bz1.freebuff.site/why.html) · [Privacy](https://filex-9a9bz1.freebuff.site/privacy.html) · [Build log](https://filex-9a9bz1.freebuff.site/blog/) · [Latest post: rank + 1.0 handoff](https://filex-9a9bz1.freebuff.site/blog/speed-and-1-0.html) · [GitHub](https://github.com/Bindles/filex)
+[Website](https://filex-9a9bz1.freebuff.site/) · [How it works](https://filex-9a9bz1.freebuff.site/how.html) · [Why](https://filex-9a9bz1.freebuff.site/why.html) · [Privacy](https://filex-9a9bz1.freebuff.site/privacy.html) · [Build log](https://filex-9a9bz1.freebuff.site/blog/) · [Latest post: 1M re-measured + two fixes](https://filex-9a9bz1.freebuff.site/blog/one-million-current.html) · [GitHub](https://github.com/Bindles/filex)
 
 ## The promise
 
@@ -48,7 +48,7 @@ Filex is built through W24 of the roadmap, with named gaps. This table says what
 | NTFS change journal reader | Works without admin: 28.5M records/s. Watcher turns changes into rows and ledger lines; 0 lost in a 4,000-file bench. |
 | Six-screen GPUI window | Works: Today, Timeline, Projects, Search/palette, Rescue, Inbox. Resizable sidebar (`gpui-panes`); one window, one process. |
 | Search and palette (`Ctrl+K`) | Works: FTS5 prefix, ranked by score then recency, keyset pages of 50, grouped files/projects/notes/actions, marked snippets, "why this is here" line on each result. |
-| Timeline | Works: virtualised days, sessions and events; app keyset pages of 400; bench 200-event pages cost 0.16–0.22 ms p95 in the latest clean gates. |
+| Timeline | Works: virtualised days, sessions and events; app keyset pages of 400; bench 200-event pages cost 0.184–0.194 ms p95 in the latest clean gates (18 Dec), and 1.671 ms p95 over 1,000,000 events. |
 | Pause and Resume | Works: tray item, `Ctrl+Shift+P` / `Ctrl+Shift+R`, resume point (project, open files, one line), Resume screen. |
 | Undo | Works for every ledger line: Recycle Bin first for a delete, then a saved copy, else a clear `no copy` mark. |
 | Inbox | Works: `Ctrl+Shift+Space` writes one line to a monthly note and the index at once. |
@@ -78,7 +78,7 @@ Measured on one Windows 11 PC on 14–18 December 2026, release build. The full 
 | Timeline, 100,000 events | 0.184–0.194 ms p95 in the three clean gate runs on 18 Dec; bench 200-event pages, 0 duplicates. The app uses 400-event pages. |
 | Watch | 0 lost, 0 deleted; 1.2–1.3 ms from a disk change to a ledger line in the three clean gate runs on 18 Dec. |
 | Rank rescore, 100,000 files | 489.1–504.2 ms in the final three A/B pairs against 622.6–662.7 ms before (median 629.1 → 502.0 ms; seven pairs median 622.6 → 489.1 ms); 100,300 rows. |
-| `Filex.exe` on disk | 10.26 MB (10,758,656 bytes). |
+| `Filex.exe` on disk | 10.26 MB (10,762,240 bytes on the current build). |
 | 1M scan (20,000 projects) | 87.67 s cold / 15.21 s warm on the final build (78.18 / 16.33 s on the same corpus before this pass); 1,000,000 added, 0 missing. Earlier runs: 74.1–75.4 s / 14.7–16.7 s. |
 | 1M search | 500 word queries p50 0.59–0.60 ms / p95 0.70–0.71 ms; 30-query set 30 of 30 sensible, p95 0.83 ms. Both meet the search budgets on the word set. Edge phrase `flint_cloud` took 37.2–37.6 ms (was 51.46 ms). |
 | 1M rank | 4.27 s for 1,020,000 rows on the final build (4.27–4.46 s in three runs on 18 Dec); was 10.04 s in the 16 Dec A/B and 11.70 s on a warm rerun. |
@@ -145,7 +145,7 @@ Filex keeps two lists in `meta`: the folders to watch and the names to leave out
 ## Limits today
 
 - **Warm open and window memory still miss at 1M.** Cold start now passes at 199–218 ms against 300 ms. Warm open is 183–185 ms against 100 / 40 ms: GPUI rebuilds the D3D11 device (111 ms), then the rows (35 ms) and Today (22 ms) load. Keeping the device would hold about 56 MB in the tray, over its budget. Window memory is 79.9–101.6 MB against 90 MB (3 of 6 readings over; the 100k control is 62.5–69.5 MB).
-- **One search edge phrase is much slower than the rest.** The underscore phrase `flint_cloud` (4,124 matches) fell from 51.46 ms to 37.2–37.6 ms in clean runs on the rebuilt 1M index, but one run under outside load took 68.5 ms. Dense non-ASCII or underscore queries with more than 8,192 matches still use the exact FTS5 query.
+- **One search edge phrase is much slower than the rest.** The underscore phrase `flint_cloud` (4,124 matches) fell from 51.46 ms to 37.2–37.6 ms in clean runs on the rebuilt 1M index, but one run under outside load took 68.5 ms. A medium set whose ranked walk hits the 16,384-row cap pays the walk and then the temp id-set join. Dense non-ASCII or underscore queries with more than 8,192 matches use the probe walk first, with the exact FTS5 query as the last fallback.
 - **Old-schema migration on 1M and scroll frames are not measured.** 1M Timeline page cost is measured with bench 200-row pages over scan events (p95 1.67 ms, 0 duplicates); the app uses 400-row pages and a person scrolling is not measured. The duplicate view is capped at 50 groups × 8 paths; 10,000 rows at 60 fps is not measured.
 - **The MFT success path is not measured** (needs Administrator). A real full disk snapshot and a real network share fallback are not tested.
 - **The app's journal watcher follows the system drive only.** Another NTFS volume needs `filexd watch --volume <drive>`. A journal gap still walks every root.

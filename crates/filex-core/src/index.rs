@@ -200,6 +200,8 @@ pub(crate) fn add_event(
 
 /// Writes an event with the writer already decided. The scan uses the content
 /// it read for the hash and text, so it does not reopen the file for a marker.
+/// This does not move `projects.last_alive`: call `db::touch_project` (or pass
+/// the project id to `add_event`) in the same transaction.
 pub(crate) fn add_event_with(
     conn: &Connection,
     ts: i64,
@@ -822,14 +824,8 @@ where
         }
     }
 
-    if !touched_projects.is_empty() {
-        let mut touch = tx.prepare_cached(
-            "UPDATE projects SET last_alive = ?1
-             WHERE id = ?2 AND (last_alive IS NULL OR last_alive < ?1)",
-        )?;
-        for project_id in touched_projects {
-            touch.execute(params![ts, project_id])?;
-        }
+    for project_id in touched_projects {
+        db::touch_project(&tx, Some(project_id), ts)?;
     }
 
     // Anything under the root that the walk did not see has gone.
