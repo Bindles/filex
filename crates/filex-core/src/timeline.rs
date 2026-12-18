@@ -69,7 +69,6 @@ const MATCH_LIMIT: usize = 8192;
 /// thousand ranked rows, and too large for a direct sort to be cheap.
 const MATCH_WALK_MIN: usize = 512;
 const MATCH_WALK_CAP: usize = 16_384;
-const MATCH_WALK_BATCH: i64 = 512;
 
 /// Shared order and keyset clause for the ranked paths. The `?` placeholders in
 /// `AFTER_ROW` bind score twice, last_seen twice and id once.
@@ -258,6 +257,12 @@ fn walk_ranked(
 /// match set, until the limit or the end of the index. Returns None when
 /// `cap` ranked rows are read without reaching the limit, so the caller falls
 /// back to the id-set join. The worst case stays near the join's own cost.
+///
+/// This is one streaming query over the covering index, not a batch loop:
+/// SQLite seeks once, walks the index in order and stops when the row cursor
+/// is dropped after the limit is reached. A medium match set (`flint_cloud`)
+/// needs about 12,000 index rows to find 50 hits; one statement removes the
+/// repeated prepare, seek and collect cost of the earlier 512-row batches.
 fn walk_match_ids(
     conn: &Connection,
     ids: &HashSet<i64>,
@@ -266,46 +271,41 @@ fn walk_match_ids(
     cap: usize,
 ) -> Result<Option<Vec<(i64, f64, i64)>>> {
     let mut order: Vec<(i64, f64, i64)> = Vec::with_capacity(limit as usize);
-    let mut cursor = after.cloned();
+    let sql = format!(
+        "SELECT f.id, f.score, f.last_seen
+         FROM files f INDEXED BY files_ranked
+         WHERE f.missing = 0 {after}
+         {order_by}",
+        after = if after.is_some() { AFTER_ROW } else { "" },
+        order_by = RANK_ORDER,
+    );
+    let mut values: Vec<Value> = Vec::new();
+    if let Some(cursor) = after {
+        values.push(Value::Real(cursor.score));
+        values.push(Value::Real(cursor.score));
+        values.push(Value::Integer(cursor.last_seen));
+        values.push(Value::Integer(cursor.last_seen));
+        values.push(Value::Integer(cursor.id));
+    }
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
     let mut scanned = 0usize;
-    while scanned < cap {
-        let sql = format!(
-            "SELECT f.id, f.score, f.last_seen
-             FROM files f INDEXED BY files_ranked
-             WHERE f.missing = 0 {after}
-             {order_by} LIMIT ?",
-            after = if cursor.is_some() { AFTER_ROW } else { "" },
-            order_by = RANK_ORDER,
-        );
-        let batch = (cap - scanned).min(MATCH_WALK_BATCH as usize) as i64;
-        let values = ranked_values(None, cursor.as_ref(), batch);
-        let rows: Vec<(i64, f64, i64)> = {
-            let mut stmt = conn.prepare(&sql)?;
-            let mapped = stmt.query_map(rusqlite::params_from_iter(values.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
-            mapped.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let fetched = rows.len();
-        if fetched == 0 {
-            return Ok(Some(order));
-        }
-        for (id, score, last_seen) in rows {
-            scanned += 1;
-            if ids.contains(&id) {
-                order.push((id, score, last_seen));
-                if order.len() as i64 == limit {
-                    return Ok(Some(order));
-                }
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let score: f64 = row.get(1)?;
+        let last_seen: i64 = row.get(2)?;
+        scanned += 1;
+        if ids.contains(&id) {
+            order.push((id, score, last_seen));
+            if order.len() as i64 == limit {
+                return Ok(Some(order));
             }
-            cursor = Some(SearchCursor { score, last_seen, id });
         }
-        if fetched < batch as usize {
-            // The ranked index ended inside this batch, so this page is complete.
-            return Ok(Some(order));
+        if scanned >= cap {
+            return Ok(None);
         }
     }
-    Ok(None)
+    Ok(Some(order))
 }
 
 /// Small and medium match sets: read up to MATCH_LIMIT + 1 match rowids from

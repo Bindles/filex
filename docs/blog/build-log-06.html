@@ -31,6 +31,7 @@
     <p class="eyebrow">Build log 06</p>
     <h1>The 1M app pass: faster reads, a smaller Today.</h1>
     <p class="meta">18 December 2026 &middot; 8 minutes &middot; Bindles</p>
+    <p class="note">A later search follow-up is in <a href="build-log-07.html">Build log 07</a>. This post keeps its 1M app-pass numbers.</p>
 
     <p>Build log 05 left two measured app misses at 1,000,000 files. Warm open took 183&ndash;185 ms against a 100 ms last-screen and 40 ms first-frame budget. Window working set was 79.9&ndash;101.6 MB against a 90 MB budget, with 3 of 6 readings over. This pass makes three app changes to the read path, rebuilds the 1M index, and records what still misses. No budget value changed.</p>
 
@@ -45,7 +46,7 @@
 
     <p><strong>3. A warm open reads data while the GPU session attaches.</strong> On a warm open from the tray, the rows and the Today snapshot are now read on a worker thread started before the GPU session is requested. The main thread joins that worker after the GPU attach. The cold start already read its rows and Today on a loader thread while the platform started. <code>load_ms</code> still covers opening the index, the schema check and the row read. On the same slow GPU state the old binary took 380&ndash;384 ms and the new one 256&ndash;284 ms; the data load fell from 33 ms to 2 ms.</p>
 
-    <p><strong>Probe safeguard: input stays away from the test window.</strong> This PC is a desktop the user also uses. Two early probes changed screen because a keystroke reached the test window. The local test probe now disables input on the Filex window after the first frame, and checks the line log for any stray screen loads. The probe is a measurement script kept outside the repo; it is not a product change. All numbers below come from clean probes with no extra screen load.</p>
+    <p><strong>Probe note, corrected after this pass.</strong> This PC is a desktop the user also uses, and two early probes changed screen because a keystroke reached the test window. The local probe then disabled input on the Filex window after the first frame and checked the line log for stray screen loads. That also made the window impossible to close or drag, and it interrupted the user's game. Those probe scripts were deleted. Filex no longer opens a desktop window for probes or benchmarks; use the headless bench, CLI and tests. All numbers below came from the original clean probes with no extra screen load; the 1M app-pass numbers were not re-measured.</p>
 
     <h2 id="measured">What it measured</h2>
     <p>Measurements ran on one Windows 11 PC on 18 December 2026, release build. The 1M corpus is 1,000,000 files across 20,000 projects. Outside load rose during the afternoon, so the fresh 1M scan, rank and gate runs are slower than the morning runs; both are listed. The machine ran about 2&ndash;2.8x slower late in the day.</p>
@@ -92,6 +93,7 @@ cargo build --release --workspace
 ./target/release/filex-bench.exe queries --home &lt;dir&gt;</code></pre>
     <p>Keep the 1M home outside the repo and delete it when done; it is about 2&ndash;3 GB. The gate index is 100,000 files; a full 1M pass takes several minutes to make and scan on this PC.</p>
 
+    <p>Newer: <a href="build-log-07.html">Build log 07: the underscore phrase meets its budget &rarr;</a></p>
     <p>More build logs: <a href="one-million-current.html">&larr; Build log 05: the 1M index, re-measured, and two fixes</a> &middot; <a href="index.html">All build logs</a></p>
     <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
   </div>

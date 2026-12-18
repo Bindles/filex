@@ -547,6 +547,20 @@ probes 263–388 ms plus one 1,262 ms stall). Old-schema migration on 1M was
 timed once at 43 ms load on first open; scroll frames are still not measured.
 The full table is in `PERF.md`, "1M app pass".
 
+A search follow-up on 18 Dec replaced the batched medium-set walk in
+`walk_match_ids` with one streaming query over `files_ranked`. On a paired
+synthetic 1M-row SQLite index A/B (20,000 projects, 1M FTS rows, 4,124
+`flint_cloud` matches; old/new release bench from commit `ffef48c` and the
+change, 3 alternating runs each with `--queries 100`; the full 1M disk corpus
+was removed before this pass), the `flint_cloud` median fell from 14.89 to
+6.73 ms (range 6.62–6.80; 2.2x faster). Unchanged paths stayed within
+run-to-run noise: sparse 14.75 → 15.02 (+0.27 ms, +1.8%, ranges overlap),
+medium 16.74 → 16.79, zero 16.25 → 16.04, non-ASCII zero 0.15 → 0.09, dense
+non-ASCII 28.80 → 28.76 ms; no edge median worsened by more than 2%. The final
+100k gate passed 12 of 12 with edge `flint_cloud` 3.88 ms and search p50 0.65 /
+p95 0.91 ms. The full-corpus 1M search was not re-run after this change. The
+full table is in `PERF.md`, "Search underscore phrase follow-up".
+
 ### 15.6 Toolchain
 
 gpui 0.3.0 needs Rust 1.100 or newer. Tested here on 14 December 2026: the PC had 1.97.1, and the build failed in `gpui-macros` with `E0658 trim_prefix_suffix`. After `rustup update stable` (1.100.1) the build passes. The project pins the version in `rust-toolchain.toml`, so every build uses the same one.
@@ -595,8 +609,8 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | SQLite tuned, not default: WAL, `synchronous=NORMAL`, 8 MB cache, 128 MB mmap, `temp_store=MEMORY` | fewer disk reads, and memory stays fixed | done |
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
-| Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only. 16 Dec: bounded ASCII walk in batches of 256 ranked rows (cap 2,048 candidates), FTS5 probe for non-ASCII rows, match-list path for non-ASCII/underscore tokens and cap misses (up to 8,192 ids sorted by primary-key join), probe walk for dense non-ASCII/underscore, exact FTS5 last; 1M search p50 98.23 → 0.56 ms / p95 179.94 → 0.73 ms in the A/B, 0.59–0.60 / 0.70–0.71 ms on 18 Dec; edge queries 0.13–18.73 ms except an underscore phrase of two common words at 37.16–37.58 ms in clean runs after the 18 Dec medium-set walk (16,384-row cap, id-set join fallback; was 51.46 ms; one loaded run 68.51 ms) |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap; 10.25 MB after the bounded search walk and rank transaction; 10.26 MB after the search and rank audit follow-up; 10.25 MB after the rank project-best fix; 10.26 MB after the Today last-alive cache and medium-set walk; 10.28 MB after the 18 Dec follow-up (cached live count, project score cache, overlapped read; undo transaction) |
+| Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only. 16 Dec: bounded ASCII walk in batches of 256 ranked rows (cap 2,048 candidates), FTS5 probe for non-ASCII rows, match-list path for non-ASCII/underscore tokens and cap misses (up to 8,192 ids sorted by primary-key join), probe walk for dense non-ASCII/underscore, exact FTS5 last; 1M search p50 98.23 → 0.56 ms / p95 179.94 → 0.73 ms in the A/B, 0.59–0.60 / 0.70–0.71 ms on 18 Dec; edge queries 0.13–18.73 ms except an underscore phrase of two common words at 37.16–37.58 ms in clean runs after the 18 Dec medium-set walk (16,384-row cap, id-set join fallback; was 51.46 ms; one loaded run 68.51 ms); the 18 Dec streaming-walk follow-up (one streaming query instead of 512-row batches) cut `flint_cloud` from 14.89 to 6.73 ms median in a paired synthetic 1M-row A/B (3 alternating runs each, `--queries 100`), unchanged sparse/zero/non-ASCII edges stayed within run-to-run noise (sparse +1.8%, ranges overlap), and the final 100k gate edge was 3.88 ms; full-corpus 1M was not re-run after the streaming walk |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap; 10.25 MB after the bounded search walk and rank transaction; 10.26 MB after the search and rank audit follow-up; 10.25 MB after the rank project-best fix; 10.26 MB after the Today last-alive cache and medium-set walk; 10.28 MB after the 18 Dec follow-up (cached live count, project score cache, overlapped read; undo transaction); 10.28 MB (10,781,696 bytes) after the search streaming follow-up |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -659,8 +673,12 @@ on 16 Dec also passed). On the fresh final-build 1M index, search (p50 0.60 /
 p95 0.69 ms), the 30-query set (p95 0.66 ms, 30 of 30 sensible), rank
 (8,254.1 ms for 1,020,000 rows under about 2x load; 4,275.9 ms morning) and
 Timeline (200 pages of 200 rows over 1M events p95 1.672 ms, 0 duplicates)
-are measured; the edge phrase `flint_cloud` is 40.60 ms on the loaded run
-(37.16–37.58 ms clean earlier); row load is 2–5 ms (was 33–40 ms) and Today
+are measured; the edge phrase `flint_cloud` is 40.60 ms on the loaded full-corpus
+run (37.16–37.58 ms clean earlier), and a streaming-walk follow-up cut it from
+14.89 to 6.73 ms median in a paired synthetic 1M-row A/B and measured 3.88 ms
+on the final 100k gate, with unchanged sparse, zero and non-ASCII edges within
+run-to-run noise (full-corpus 1M search not re-run after that change); row
+load is 2–5 ms (was 33–40 ms) and Today
 read is 2–9 ms (was 16–27 ms after `last_alive`, 53–55 ms before); scan is
 188.21 s cold / 29.97 s warm while the PC ran 2–2.8x slower (morning prior
 build 68.46 / 14.79 s). Old-schema migration on 1M was timed once at 43 ms

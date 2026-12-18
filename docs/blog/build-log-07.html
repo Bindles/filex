@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build log 07: the underscore phrase meets its budget — Filex</title>
+<meta name="description" content="One streaming query replaces 512-row batches for medium search sets. In a paired synthetic 1M-row A/B, flint_cloud falls from 14.89 to 6.73 ms median, unchanged sparse, zero and non-ASCII edges stay within run-to-run noise, and the 100k gate passes 12 of 12.">
+<link rel="canonical" href="https://filex-9a9bz1.freebuff.site/blog/build-log-07.html">
+<meta property="og:title" content="Build log 07: the underscore phrase meets its budget">
+<meta property="og:description" content="A streaming ranked walk cuts flint_cloud from 14.89 to 6.73 ms median in a paired synthetic 1M-row A/B and measures 3.88 ms on the 100k gate. The full 1M corpus was not re-run after the change.">
+<meta property="og:type" content="article">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="../index.html">Filex</a>
+    <nav aria-label="Site">
+      <a href="../how.html">How</a>
+      <a href="../why.html">Why</a>
+      <a href="../privacy.html">Privacy</a>
+      <a href="index.html" aria-current="page">Blog</a>
+      <a href="https://github.com/Bindles/filex">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <p class="eyebrow">Build log 07</p>
+    <h1>The underscore phrase meets its budget.</h1>
+    <p class="meta">18 December 2026 &middot; 3 minutes &middot; Bindles</p>
+
+    <p>Build log 06 left one search edge on the table. The underscore phrase <code>flint_cloud</code> (4,124 matches at 1M) took 40.60 ms on the loaded full-corpus run and 37.16&ndash;37.58 ms in two clean runs, after the earlier 16,384-row walk cut the original 51.46 ms. The walk still paid for 512-row batches: about 24 prepares, seeks and collects to find 50 hits. This pass replaces those batches with one streaming query. No budget number changed.</p>
+
+    <p class="note"><strong>At a glance:</strong> 129 tests pass. The final 100k gate passes 12 of 12 checks. On a paired synthetic 1M-row SQLite index A/B (20,000 projects, 1,000,000 FTS rows, 4,124 matches; old/new release bench built from commit <code>ffef48c</code> and the change, 3 alternating runs each with <code>--queries 100</code>), the <code>flint_cloud</code> edge median falls from 14.89 to 6.73 ms (2.2x faster). Unchanged sparse, medium, zero and non-ASCII edges stay within run-to-run noise: sparse is +0.27 ms (+1.8%, ranges overlap), medium +0.05, zero &minus;0.21, non-ASCII zero &minus;0.06 and dense non-ASCII &minus;0.04 ms; no edge median worsens by more than 2%. The full 1M disk corpus was removed before this pass and was not rebuilt; the full-corpus search was not re-run after the streaming walk.</p>
+
+    <h2>What changed</h2>
+    <ul>
+      <li><code>walk_match_ids</code> in <code>crates/filex-core/src/timeline.rs</code> now prepares one query over the covering <code>files_ranked</code> index, walks rows in page order and drops the cursor as soon as 50 hits are found.</li>
+      <li>The cap stays at 16,384 ranked rows. If 50 hits do not appear by then, the old temp id-set join runs as fallback.</li>
+      <li>Search order, keyset paging, the sparse/zero match-list path and the dense non-ASCII or underscore probe walk are unchanged. No new crates and no JSON between the engine and the window.</li>
+    </ul>
+
+    <h2>The numbers</h2>
+    <table>
+      <thead><tr><th>Edge query, synthetic 1M-row index</th><th>Before: batched walk</th><th>After: streaming walk</th></tr></thead>
+      <tbody>
+        <tr><td>sparse path <code>000123</code> (1 hit)</td><td>14.75 ms (14.69&ndash;15.29)</td><td>15.02 ms (14.76&ndash;15.29)</td></tr>
+        <tr><td>medium prefix <code>004</code> (50 hits)</td><td>16.74 ms (16.32&ndash;17.08)</td><td>16.79 ms (16.65&ndash;17.04)</td></tr>
+        <tr><td>zero hits <code>zzznope</code></td><td>16.25 ms (16.00&ndash;16.36)</td><td>16.04 ms (15.07&ndash;16.71)</td></tr>
+        <tr><td>underscore phrase <code>flint_cloud</code> (50 hits)</td><td>14.89 ms (14.72&ndash;14.90)</td><td>6.73 ms (6.62&ndash;6.80)</td></tr>
+        <tr><td>non-ASCII zero <code>caf&eacute;</code></td><td>0.15 ms (0.09&ndash;0.16)</td><td>0.09 ms (0.09&ndash;0.13)</td></tr>
+        <tr><td>dense non-ASCII <code>alph&aacute;</code> (50 hits)</td><td>28.80 ms (28.65&ndash;29.98)</td><td>28.76 ms (28.26&ndash;29.31)</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Method: old and new <code>filex-bench</code> release binaries were built from this tree (old from commit <code>ffef48c</code>, new from the change). They ran alternating old/new three times each on the same synthetic 1M-row index with <code>filex-bench search --queries 100</code>. Each edge figure is its median of five timed runs after one warm run; the table shows the median and range over the three invocations. The synthetic index was built directly in SQLite with the bench schema and an 80-word body per file; it measures the 1M-row query path, not a disk scan. Random 100-query runs: old p50 1.95&ndash;1.99 / p95 2.57&ndash;2.86 ms; new p50 1.92&ndash;2.05 / p95 2.45&ndash;2.72 ms, 50.0 hits each.</p>
+
+    <p><strong>100k gate, final build:</strong> 12 of 12 checks pass. Scan 5.30 s cold / 1.16 s warm; search p50 0.65 ms / p95 0.91 ms; edge <code>flint_cloud</code> 3.88 ms (sparse 5.40, medium 20.06, zero 4.71, non-ASCII zero 0.04, dense non-ASCII 14.78 ms); watch 0 lost and 0 deleted, 1.7 ms to ledger; Timeline p95 0.303 ms with 0 duplicates; binary 10.28 MB (10,781,696 bytes).</p>
+
+    <h2>What is still open</h2>
+    <ul>
+      <li><strong>Full-corpus 1M search after the streaming walk.</strong> The old 1M home was about 2&ndash;3 GB and was deleted after build log 06. This pass did not rebuild it. The last full-corpus edge results remain 37.16&ndash;37.58 ms clean and 40.60 ms loaded for the batched walk; the streaming result above is from the synthetic 1M-row index.</li>
+      <li><strong>Warm open and window memory at 1M.</strong> Both still miss in some runs, as recorded in build log 06.</li>
+      <li><strong>The rest of 1.0.</strong> Signed MSI, clean-VM install, a second machine, battery and low-RAM checks, Narrator and text-scale pass, 30 real queries, and the ten-person beta.</li>
+    </ul>
+
+    <h2>How to check it yourself</h2>
+    <pre><code>cargo test --workspace
+cargo build --release --workspace
+./target/release/filex-bench.exe gate
+./target/release/filex-bench.exe search --queries 100 --home &lt;dir&gt;</code></pre>
+    <p>Keep a 1M home outside the repo and delete it when done; it is about 2&ndash;3 GB. The gate index is 100,000 files.</p>
+
+    <p>More build logs: <a href="build-log-06.html">&larr; Build log 06: the 1M app pass &mdash; faster reads, a smaller Today</a> &middot; <a href="index.html">All build logs</a></p>
+    <p><a class="button" href="https://github.com/Bindles/filex">Read the code</a></p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>MIT &middot; 2026 Bindles</span>
+    <span><a href="https://github.com/Bindles/filex">github.com/Bindles/filex</a></span>
+  </div>
+</footer>
+</body>
+</html>

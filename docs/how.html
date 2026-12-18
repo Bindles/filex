@@ -31,7 +31,7 @@
     <p class="eyebrow">How it works</p>
     <h1>The disk already remembers. Filex listens.</h1>
     <p class="lede">Six parts, one promise: nothing goes missing without a line in the ledger and a question on screen.</p>
-    <p class="note">This page describes the design as built through W24. The <a href="index.html">home page</a> lists what ships today, the latest <a href="blog/build-log-06.html">build log</a> records the newest numbers, and <code>ROADMAP.md</code> and <code>PERF.md</code> hold the measured truth and the 1.0 work queue.</p>
+    <p class="note">This page describes the design as built through W24. The <a href="index.html">home page</a> lists what ships today, the latest <a href="blog/build-log-07.html">build log</a> records the newest numbers, and <code>ROADMAP.md</code> and <code>PERF.md</code> hold the measured truth and the 1.0 work queue.</p>
 
     <h2>1. It reads the change journal</h2>
     <p>NTFS keeps a journal of every write, rename and delete. One call returns a block of records in order. Filex stores the last record it read and starts there next time.</p>
@@ -70,7 +70,7 @@
       <li>Each search result says why it is here: pinned, opened in the last 30 days, last change, project. The same inputs as the score.</li>
       <li>Apps, collections and duplicates are tables and queries, not extra processes. Duplicates are shown by content hash and never merged.</li>
       <li>Backup writes the whole index to one file and import checks it before replacing the old one.</li>
-      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Medium match sets (512 ids or more) walk the ranked index with a hash set, up to a 16,384-row cap, then fall back to the id-set join. Rank keeps its score on the file row. p50 0.57–0.58 ms, p95 0.73–0.79 ms in the morning clean gates; loaded final-build gates p50 0.57–1.10 / p95 0.64–2.00 ms; p50 0.60 / p95 0.69 ms on the fresh final-build 1M index, with the 30-query set at p95 0.66 ms (30 of 30).</li>
+      <li>Search walks files in final order: the ordered index (score, last seen, id) is scanned and FTS5 membership is checked per row, so it stops at 50 hits. Medium match sets (512 ids or more) walk the ranked index with a hash set, up to a 16,384-row cap, then fall back to the id-set join. Rank keeps its score on the file row. p50 0.57–0.58 ms, p95 0.73–0.79 ms in the morning clean gates; loaded final-build gates p50 0.57–1.10 / p95 0.64–2.00 ms; p50 0.60 / p95 0.69 ms on the fresh final-build 1M index, with the 30-query set at p95 0.66 ms (30 of 30). A search follow-up replaced the 512-row medium-set batches with one streaming query: in a paired synthetic 1M-row A/B, <code>flint_cloud</code> fell from 14.89 to 6.73 ms median, unchanged sparse, medium, zero and non-ASCII edges stayed within run-to-run noise (sparse +0.27 ms, +1.8%, ranges overlap; no edge median worsened by more than 2%), and the final 100k gate measured 3.88 ms; the full-corpus 1M search was not re-run (see <a href="blog/build-log-07.html">build log 07</a>).</li>
     </ul>
     <p class="note">Two laws still miss at 1M in some runs: warm reopen from the tray took 117 to 296 ms in morning probes and 263 to 388 ms plus one 1,262 ms stall in loaded final probes, against the 100 / 40 ms warm-open budget in <code>bench/budgets.toml</code>. The data load is now 2 to 5 ms; most of the time is GPUI rebuilding the D3D11 device and the window renderer (GPU attach about 100 ms in the morning, 220 to 263 ms in the loaded afternoon, also on an empty database). Window memory at 1M was 67.5 to 84.8 MB in the final six probes (0 of 12 readings over 90 MB), but earlier same-build probes reached 94.9 MB against the 90 MB budget (62.5 to 69.5 MB on the 100k control). Cold start at 1M was 162 to 234 ms in earlier final-build probes and 199 to 442 ms in the loaded final six (two over 300 ms). Today read is 2 to 9 ms (was 16 to 27 ms after the last-alive cache, 53 to 55 ms before).</p>
 
@@ -83,7 +83,7 @@
       <li>Run a second machine, a low-RAM laptop, battery and idle-CPU checks.</li>
       <li>Do the Narrator and text-scale pass, the ten-person beta, then tag 1.0.</li>
     </ol>
-    <p>The ordered queue, P1 performance leads, file map and rules for the next agent are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The newest measurements are in <a href="blog/build-log-06.html">build log 06</a> and <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
+    <p>The ordered queue, P1 performance leads, file map and rules for the next agent are in <a href="https://github.com/Bindles/filex/blob/main/ROADMAP.md">ROADMAP.md</a> section 10. The newest measurements are in <a href="blog/build-log-07.html">build log 07</a>, <a href="blog/build-log-06.html">build log 06</a> and <a href="https://github.com/Bindles/filex/blob/main/PERF.md">PERF.md</a>.</p>
 
     <h2>Run it today</h2>
     <pre><code>cargo build --release
