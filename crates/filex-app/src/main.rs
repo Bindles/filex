@@ -16,6 +16,7 @@
 //! W10: the foreground watcher thread, estimated session marks, writer labels.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use filex_core::{
@@ -61,6 +62,10 @@ const SIDEBAR_MIN: f32 = 140.0;
 const SIDEBAR_MAX: f32 = 340.0;
 const SIDEBAR_COLLAPSED: f32 = 44.0;
 const TIMELINE_PAGE: usize = 400;
+const DUPLICATE_GROUPS_LIMIT: usize = 10_000;
+const DUPLICATE_PATHS_PER_GROUP: usize = 8;
+const DUPLICATE_ROW_H: f32 = 26.0;
+const DUPLICATE_LIST_MAX_ROWS: usize = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
@@ -129,6 +134,32 @@ struct NoteRowUI {
 struct ActionRowUI {
     label: SharedString,
     key: SharedString,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum DuplicateRowUI {
+    Head { text: SharedString },
+    Path { text: SharedString },
+    More { text: SharedString },
+}
+
+/// Flatten duplicate groups into rows for the virtual list. The text and
+/// row rules live in core so the bench measures the same builder.
+fn duplicate_view_rows(groups: &[duplicates::DuplicateGroup]) -> Vec<DuplicateRowUI> {
+    duplicates::view_rows(groups, DUPLICATE_PATHS_PER_GROUP)
+        .into_iter()
+        .map(|row| match row.kind {
+            duplicates::DuplicateRowKind::Head => DuplicateRowUI::Head {
+                text: SharedString::from(row.text),
+            },
+            duplicates::DuplicateRowKind::Path => DuplicateRowUI::Path {
+                text: SharedString::from(row.text),
+            },
+            duplicates::DuplicateRowKind::More => DuplicateRowUI::More {
+                text: SharedString::from(row.text),
+            },
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -396,7 +427,8 @@ struct Filex {
     collections_rows: Vec<(String, String)>,
     collections_error: Option<SharedString>,
     duplicates_open: bool,
-    duplicate_groups: Vec<duplicates::DuplicateGroup>,
+    duplicate_rows: Rc<Vec<DuplicateRowUI>>,
+    duplicate_groups_shown: usize,
     duplicate_totals: (usize, usize),
     duplicate_error: Option<SharedString>,
 }
@@ -1647,26 +1679,41 @@ impl Filex {
             }
             "action:duplicates" => {
                 self.palette = None;
+                let started = Instant::now();
                 let loaded = self.with_conn(|conn| {
                     let totals = duplicates::totals(conn)?;
-                    let groups = duplicates::groups(conn, 50)?;
-                    Ok::<_, anyhow::Error>((groups, totals))
+                    let groups = duplicates::groups_with(
+                        conn,
+                        DUPLICATE_GROUPS_LIMIT,
+                        DUPLICATE_PATHS_PER_GROUP,
+                    )?;
+                    let rows = duplicate_view_rows(&groups);
+                    Ok::<_, anyhow::Error>((rows, groups.len(), totals))
                 });
                 match loaded {
-                    Some(Ok((groups, totals))) => {
-                        self.duplicate_groups = groups;
+                    Some(Ok((rows, shown, totals))) => {
+                        println!(
+                            "duplicates_load_ms={:.1} groups={} rows={}",
+                            started.elapsed().as_secs_f64() * 1000.0,
+                            shown,
+                            rows.len()
+                        );
+                        self.duplicate_rows = Rc::new(rows);
+                        self.duplicate_groups_shown = shown;
                         self.duplicate_totals = totals;
                         self.duplicate_error = None;
                     }
                     Some(Err(err)) => {
-                        self.duplicate_groups = Vec::new();
+                        self.duplicate_rows = Rc::new(Vec::new());
+                        self.duplicate_groups_shown = 0;
                         self.duplicate_totals = (0, 0);
                         self.duplicate_error = Some(SharedString::from(format!(
                             "Could not read duplicates: {err}"
                         )));
                     }
                     None => {
-                        self.duplicate_groups = Vec::new();
+                        self.duplicate_rows = Rc::new(Vec::new());
+                        self.duplicate_groups_shown = 0;
                         self.duplicate_totals = (0, 0);
                         self.duplicate_error = Some(SharedString::from(
                             "Could not read duplicates: no database connection.",
@@ -3805,73 +3852,74 @@ impl Filex {
             .child(panel)
     }
 
-    fn render_duplicates(&self) -> impl IntoElement {
+    fn render_duplicates(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (group_total, file_total) = self.duplicate_totals;
-        let mut body: Vec<AnyElement> = Vec::new();
-        if let Some(err) = &self.duplicate_error {
-            body.push(
+        let content: AnyElement = if let Some(err) = &self.duplicate_error {
+            div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_color(rgb(ORANGE))
+                .child(err.clone())
+                .into_any_element()
+        } else if self.duplicate_rows.is_empty() {
+            div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("No duplicate files. Files with the same bytes show here.")
+                .into_any_element()
+        } else {
+            let rows = self.duplicate_rows.clone();
+            let count = rows.len();
+            let list_height = count.min(DUPLICATE_LIST_MAX_ROWS) as f32 * DUPLICATE_ROW_H;
+            let list = uniform_list(
+                "duplicates-list",
+                count,
+                cx.processor(move |_this, range: std::ops::Range<usize>, _window, _cx| {
+                    let mut items = Vec::with_capacity(range.len());
+                    for ix in range {
+                        let (text, color, bold, left) = match &rows[ix] {
+                            DuplicateRowUI::Head { text } => (text.clone(), ORANGE, true, 16.0),
+                            DuplicateRowUI::Path { text } => (text.clone(), 0xd8d8e2, false, 24.0),
+                            DuplicateRowUI::More { text } => (text.clone(), MUTED, false, 24.0),
+                        };
+                        let mut row = div()
+                            .id(("duplicate-row", ix))
+                            .flex()
+                            .items_center()
+                            .h(px(DUPLICATE_ROW_H))
+                            .pl(px(left))
+                            .pr_4()
+                            .text_xs()
+                            .text_color(rgb(color))
+                            .truncate()
+                            .child(text);
+                        if bold {
+                            row = row.font_weight(FontWeight::BOLD);
+                        }
+                        items.push(row.into_any_element());
+                    }
+                    items
+                }),
+            )
+            .h_full();
+            div().h(px(list_height)).child(
                 div()
-                    .px_4()
-                    .py_3()
-                    .text_sm()
-                    .text_color(rgb(ORANGE))
-                    .child(err.clone())
-                    .into_any_element(),
-            );
-        } else if self.duplicate_groups.is_empty() {
-            body.push(
-                div()
-                    .px_4()
-                    .py_3()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child("No duplicate files. Files with the same bytes show here.")
-                    .into_any_element(),
-            );
-        }
-        for group in &self.duplicate_groups {
-            let short = &group.hash[..group.hash.len().min(12)];
-            let head = format!(
-                "{} files  ·  {} bytes  ·  hash {}...",
-                group.total, group.size, short
-            );
-            body.push(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(rgb(ORANGE))
-                    .child(head)
-                    .into_any_element(),
-            );
-            for file in group.files.iter().take(8) {
-                body.push(
-                    div()
-                        .px_6()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(0xd8d8e2))
-                        .child(file.path.clone())
-                        .into_any_element(),
-                );
-            }
-            if group.total > 8 {
-                body.push(
-                    div()
-                        .px_6()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(format!("and {} more files", group.total - 8))
-                        .into_any_element(),
-                );
-            }
-        }
-        let footer = if group_total > self.duplicate_groups.len() {
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .child(list),
+            )
+            .into_any_element()
+        };
+        let footer = if group_total > self.duplicate_groups_shown {
             format!(
                 "Showing {} of {} groups ({} files). Nothing is merged or deleted. Press Escape to close.",
-                self.duplicate_groups.len(),
+                self.duplicate_groups_shown,
                 group_total,
                 file_total
             )
@@ -3900,14 +3948,7 @@ impl Filex {
                     .text_color(rgb(FG))
                     .child(format!("Duplicates ({group_total} groups)")),
             )
-            .child(
-                div()
-                    .id("duplicates-list")
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .children(body),
-            )
+            .child(content)
             .child(
                 div()
                     .px_4()
@@ -4272,7 +4313,7 @@ impl Render for Filex {
             root = root.child(self.render_collections());
         }
         if self.duplicates_open {
-            root = root.child(self.render_duplicates());
+            root = root.child(self.render_duplicates(cx));
         }
         if self.about_open {
             root = root.child(self.render_about());
@@ -4526,7 +4567,8 @@ fn open_window(
                 collections_rows: Vec::new(),
                 collections_error: None,
                 duplicates_open: false,
-                duplicate_groups: Vec::new(),
+                duplicate_rows: Rc::new(Vec::new()),
+                duplicate_groups_shown: 0,
                 duplicate_totals: (0, 0),
                 duplicate_error: None,
             });
@@ -4699,7 +4741,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{index_error, picked_folder, welcome_shown};
+    use super::{
+        duplicate_view_rows, index_error, picked_folder, welcome_shown, DuplicateRowUI,
+    };
+    use filex_core::duplicates::{DupFile, DuplicateGroup};
     use std::path::PathBuf;
 
     #[test]
@@ -4723,5 +4768,73 @@ mod tests {
         assert_eq!(picked_folder(Some(Vec::new())), None);
         let paths = vec![PathBuf::from("C:/work"), PathBuf::from("C:/other")];
         assert_eq!(picked_folder(Some(paths)), Some(PathBuf::from("C:/work")));
+    }
+
+    #[test]
+    fn duplicate_rows_flatten_groups_with_a_path_cap() {
+        let files = (0..8)
+            .map(|n| DupFile {
+                id: n,
+                path: format!("C:/p/dup{n}.txt"),
+                last_seen: 100 - n,
+            })
+            .collect();
+        let groups = vec![
+            DuplicateGroup {
+                hash: "abcdef1234567890".to_string(),
+                size: 42,
+                total: 12,
+                files,
+            },
+            DuplicateGroup {
+                hash: "bbbb".to_string(),
+                size: 7,
+                total: 2,
+                files: vec![
+                    DupFile {
+                        id: 1,
+                        path: "C:/q/a.txt".to_string(),
+                        last_seen: 2,
+                    },
+                    DupFile {
+                        id: 2,
+                        path: "C:/q/b.txt".to_string(),
+                        last_seen: 1,
+                    },
+                ],
+            },
+        ];
+        let rows = duplicate_view_rows(&groups);
+        assert_eq!(rows.len(), 1 + 8 + 1 + 1 + 2);
+        match &rows[0] {
+            DuplicateRowUI::Head { text } => {
+                assert!(text.contains("12 files"));
+                assert!(text.contains("hash abcdef123456..."));
+            }
+            other => panic!("first row was {other:?}"),
+        }
+        match &rows[9] {
+            DuplicateRowUI::More { text } => assert_eq!(text.as_ref(), "and 4 more files"),
+            other => panic!("more row was {other:?}"),
+        }
+        match &rows[10] {
+            DuplicateRowUI::Head { text } => assert!(text.contains("2 files")),
+            other => panic!("second head was {other:?}"),
+        }
+        for n in 0..8 {
+            match &rows[1 + n] {
+                DuplicateRowUI::Path { text } => {
+                    assert_eq!(text.as_ref(), format!("C:/p/dup{n}.txt"))
+                }
+                other => panic!("path row {n} was {other:?}"),
+            }
+        }
+        match (&rows[11], &rows[12]) {
+            (DuplicateRowUI::Path { text: a }, DuplicateRowUI::Path { text: b }) => {
+                assert_eq!(a.as_ref(), "C:/q/a.txt");
+                assert_eq!(b.as_ref(), "C:/q/b.txt");
+            }
+            other => panic!("second group paths were {other:?}"),
+        }
     }
 }

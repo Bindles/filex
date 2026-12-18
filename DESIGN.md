@@ -231,7 +231,9 @@ files_fts USING fts5(path, body, tokenize='unicode61')
 Duplicates come from `files.hash` (SHA-256 stored by the scan): groups of two or
 more live files with the same hash. Shown, never merged. The index
 `files_hash(hash) WHERE hash IS NOT NULL` serves those groups, and one query
-reads the files for all groups on a page. Backup writes the whole
+reads the files for all groups on a page. `duplicates::groups_with(conn,
+limit, files_per_group)` caps paths per group with a SQL window number; the
+app asks for 10,000 groups × 8 paths and draws them through a virtual list. Backup writes the whole
 index to one file with `VACUUM INTO`; import checks integrity and keeps the old
 index as `.before-import`. Search and timeline order by keyset:
 search on `(score, last_seen, id)`, timeline on `(ts, id)`. Pages never use `OFFSET`.
@@ -301,7 +303,7 @@ So the correct sentence is: *you cannot lose work silently, inside the folders F
 **v0.2 — the reach (W13–W17 in the roadmap)**
 - [x] Snapshots with a real 2% budget and restore preview (W13, built early with W11–W12).
 - [x] Shell namespace extension is cut from 1.0 (see roadmap §8).
-- [x] Saved collections and duplicate awareness (W15): live collections and duplicate groups in core and CLI; no app view for duplicates yet.
+- [x] Saved collections and duplicate awareness (W15): live collections and duplicate groups in core, CLI and app; the Duplicates overlay shows up to 10,000 groups × 8 paths in a virtual list. 10,000 groups / 30,000 files / 40,000 rows load in 95.57–106.18 ms headless through the shared core row builder; 60 fps scrolling is not measured.
 - [x] Apps: run and last-run tracking (W14), unused apps become Wake cards, Today Apps band.
 - [x] First-run flow, crash note, update manifest check (W16–W17); Welcome *Choose a folder...* uses the native folder picker (18 Dec); [ ] signed MSI and clean-VM install/upgrade/uninstall not done.
 
@@ -610,7 +612,7 @@ Light and fast is a set of rules, not a hope. Every rule below is in the code to
 | Keyset paging, never `OFFSET` | `OFFSET 90000` reads 90,000 rows to throw them away | done: timeline pages on (ts, id), search pages on (score, last_seen, id) |
 | Index every lookup the first screen makes | one missing index scanned 100,000 events 300 times (12 s) | done: project, Today and list indexes in `db.rs`; Changed today walks `events_seen` and stops after 20 paths |
 | Search keeps its speed | a snippet or a sort over 75,000 matches misses the budget | done in W6/W12: FTS5 prefix match checked per row while the ordered index `files_ranked(missing, score DESC, last_seen DESC, id DESC)` is walked; stops at 50 hits; path, project and snippet for the page rows only. 16 Dec: bounded ASCII walk in batches of 256 ranked rows (cap 2,048 candidates), FTS5 probe for non-ASCII rows, match-list path for non-ASCII/underscore tokens and cap misses (up to 8,192 ids sorted by primary-key join), probe walk for dense non-ASCII/underscore, exact FTS5 last; 1M search p50 98.23 → 0.56 ms / p95 179.94 → 0.73 ms in the A/B, 0.59–0.60 / 0.70–0.71 ms on 18 Dec; edge queries 0.13–18.73 ms except an underscore phrase of two common words at 37.16–37.58 ms in clean runs after the 18 Dec medium-set walk (16,384-row cap, id-set join fallback; was 51.46 ms; one loaded run 68.51 ms); the 18 Dec streaming-walk follow-up (one streaming query instead of 512-row batches) cut `flint_cloud` from 14.89 to 6.73 ms median in a paired synthetic 1M-row A/B (3 alternating runs each, `--queries 100`), unchanged sparse/zero/non-ASCII edges stayed within run-to-run noise (sparse +1.8%, ranges overlap), and the final 100k gate edge was 3.88 ms; full-corpus 1M was not re-run after the streaming walk |
-| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap; 10.25 MB after the bounded search walk and rank transaction; 10.26 MB after the search and rank audit follow-up; 10.25 MB after the rank project-best fix; 10.26 MB after the Today last-alive cache and medium-set walk; 10.28 MB after the 18 Dec follow-up (cached live count, project score cache, overlapped read; undo transaction); 10.28 MB (10,781,696 bytes) after the search streaming follow-up; 10.29 MB (10,786,816 bytes) after the folder picker |
+| Full LTO, one codegen unit, `panic=abort`, strip | smaller and faster; `Filex.exe` is 9.4 MB with the UI inside | done; 10.22 MB after W5–W24, the polish pass, the speed pass and the startup profile; 10.23 MB after W23; 10.24 MB after the Today Alive cap; 10.25 MB after the bounded search walk and rank transaction; 10.26 MB after the search and rank audit follow-up; 10.25 MB after the rank project-best fix; 10.26 MB after the Today last-alive cache and medium-set walk; 10.28 MB after the 18 Dec follow-up (cached live count, project score cache, overlapped read; undo transaction); 10.28 MB (10,781,696 bytes) after the search streaming follow-up; 10.29 MB (10,786,816 bytes) after the folder picker; 10.29 MB (10,791,424 bytes) after the duplicate view change |
 | Hash a file only when its size or time changed | hashing is the most expensive step in a scan | done |
 | Store old bytes once per content hash | ten copies of one file cost one | done; oldest-first prune inside the budget, else a `no copy` line |
 | USN journal first, folder watch second, full walk last | the journal is one read of a log; a walk touches every file | done (v0.1): journal, ReadDirectoryChangesW fallback, walk; MFT fast path behind `--mft` needs Administrator |
@@ -667,7 +669,7 @@ probes but earlier same-build probes reached 94.9 MB against 90 MB; cold
 write 30 real user queries and tune Rank against them; the embedding spike
 (decision for 1.0 is no); Narrator and system text scale/contrast; battery,
 4 GB laptop and two-machine gate runs; the ten-person beta; a second machine,
-CPU measurement and the signed release. 130 tests pass; three release gate
+CPU measurement and the signed release. 131 tests pass; three release gate
 runs on the final 18 Dec build pass 12 of 12 each under outside load (nineteen
 on 16 Dec also passed). On the fresh final-build 1M index, search (p50 0.60 /
 p95 0.69 ms), the 30-query set (p95 0.66 ms, 30 of 30 sensible), rank
@@ -683,6 +685,8 @@ read is 2–9 ms (was 16–27 ms after `last_alive`, 53–55 ms before); scan is
 188.21 s cold / 29.97 s warm while the PC ran 2–2.8x slower (morning prior
 build 68.46 / 14.79 s). Old-schema migration on 1M was timed once at 43 ms
 load on first open; scroll frames with a person scrolling, the MFT fast path
-(needs Administrator), a real full-disk snapshot run, and the 10,000-row
-duplicate view are still not proven.
+(needs Administrator) and a real full-disk snapshot run are still not proven;
+60 fps duplicate or Timeline scrolling is not proven, though the duplicate
+view's 10,000-group / 30,000-file / 40,000-row data load took 95.57–106.18 ms
+over three headless runs (shared core row builder).
 The truth for every week is in `ROADMAP.md` and `PERF.md`.

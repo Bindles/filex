@@ -158,6 +158,10 @@ fn duplicate_groups_keep_50_recent_files_each_and_report_totals() {
     assert_eq!(groups[1].files.len(), 50, "each group shows at most 50 files");
     assert_eq!(groups[1].total, 60, "the group keeps the true file count");
     assert_eq!(groups[1].files[0].last_seen, ts, "the newest file is first");
+    let small = duplicates::groups_with(&conn, 10, 8).unwrap();
+    assert_eq!(small[1].files.len(), 8, "the app asks for 8 paths per group");
+    assert_eq!(small[1].total, 60, "the group keeps the true file count");
+    assert_eq!(small[1].files[0].last_seen, ts, "the newest file is first");
 }
 
 #[test]

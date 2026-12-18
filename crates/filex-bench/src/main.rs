@@ -4,11 +4,11 @@
 //! Every measure is one JSON line on stdout. Notes go to stderr, so
 //! `filex-bench gate >> bench/results.jsonl` keeps only the numbers.
 //!
-//! Built: `make`, `scan`, `search`, `watch`, `timeline`, `rank`, `gate`.
+//! Built: `make`, `scan`, `search`, `watch`, `timeline`, `rank`, `duplicates`, `gate`.
 //! `scan --mft` times the NTFS master file table walk (W12).
 
 use anyhow::{bail, Context, Result};
-use filex_core::{db, index, timeline, usn, watch};
+use filex_core::{db, duplicates, index, timeline, usn, watch};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         "watch" => parse(rest).and_then(|opts| cmd_watch(&opts)),
         "timeline" => parse(rest).and_then(|opts| cmd_timeline(&opts)),
         "rank" => parse(rest).and_then(|opts| cmd_rank(&opts)),
+        "duplicates" => parse(rest).and_then(|opts| cmd_duplicates(&opts)),
         "queries" => parse(rest).and_then(|opts| cmd_queries(&opts)),
         "gate" => parse(rest).and_then(|opts| cmd_gate(&opts)),
         "help" | "--help" | "-h" => {
@@ -90,6 +91,7 @@ fn help() {
   watch [--files 4000]                      write a burst, read it back, time the ledger
   timeline [--pages 200]                    time keyset pages over 100,000 events
   rank                                      time a full rank rescore on the index
+  duplicates [--groups 10000]               time the duplicate load for the app view
   queries                                   run the 30-query set in bench/queries.json
   gate                                      measure, compare to the budgets, exit 1 on a miss
 
@@ -109,6 +111,7 @@ struct Opts {
     projects: Option<usize>,
     queries: Option<usize>,
     pages: Option<usize>,
+    groups: Option<usize>,
     mft: bool,
     home: Option<PathBuf>,
     budgets: Option<PathBuf>,
@@ -149,6 +152,13 @@ fn parse(args: &[String]) -> Result<Opts> {
                     value
                         .parse()
                         .with_context(|| format!("--queries {value}: not a number"))?,
+                )
+            }
+            "--groups" => {
+                opts.groups = Some(
+                    value
+                        .parse()
+                        .with_context(|| format!("--groups {value}: not a number"))?,
                 )
             }
             "--pages" => {
@@ -1144,6 +1154,38 @@ fn cmd_timeline(opts: &Opts) -> Result<ExitCode> {
         timeline.times.last().copied().unwrap_or(0.0),
         timeline.rows,
         timeline.duplicates
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_duplicates(opts: &Opts) -> Result<ExitCode> {
+    opts.only(&["--groups", "--home"])?;
+    let want = opts.groups.unwrap_or(10_000).max(1);
+    let home = opts.home();
+    let db_file = home.join("scan.db");
+    let conn = db::open(&db_file)
+        .with_context(|| format!("open {} (make a corpus first)", db_file.display()))?;
+    let started = Instant::now();
+    let totals = duplicates::totals(&conn)?;
+    let groups = duplicates::groups_with(&conn, want, 8)?;
+    let rows = duplicates::view_rows(&groups, 8);
+    let load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let shown_files: usize = groups.iter().map(|group| group.files.len().min(8)).sum();
+    println!(
+        "{}",
+        json!({
+            "measure": "duplicates",
+            "groups": groups.len(),
+            "total_groups": totals.0,
+            "files_shown": shown_files,
+            "total_files": totals.1,
+            "rows": rows.len(),
+            "load_ms": round(load_ms, 2),
+        })
+    );
+    eprintln!(
+        "{} of {} groups, {} of {} files, {} flat rows in {:.2} ms (query plus shared row builder)",
+        groups.len(), totals.0, shown_files, totals.1, rows.len(), load_ms
     );
     Ok(ExitCode::SUCCESS)
 }

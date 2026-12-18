@@ -22,12 +22,68 @@ pub struct DuplicateGroup {
     pub files: Vec<DupFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateRowKind {
+    Head,
+    Path,
+    More,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateRow {
+    pub kind: DuplicateRowKind,
+    pub text: String,
+}
+
+/// Flatten duplicate groups into display rows. Shared by the app view and
+/// the release bench, so the timed load includes the real row formatting.
+pub fn view_rows(groups: &[DuplicateGroup], files_per_group: usize) -> Vec<DuplicateRow> {
+    let per_group = files_per_group.max(1);
+    let mut rows = Vec::new();
+    for group in groups {
+        let short = &group.hash[..group.hash.len().min(12)];
+        rows.push(DuplicateRow {
+            kind: DuplicateRowKind::Head,
+            text: format!(
+                "{} files  \u{b7}  {} bytes  \u{b7}  hash {}...",
+                group.total, group.size, short
+            ),
+        });
+        let shown = group.files.len().min(per_group);
+        for file in &group.files[..shown] {
+            rows.push(DuplicateRow {
+                kind: DuplicateRowKind::Path,
+                text: file.path.clone(),
+            });
+        }
+        if group.total > shown {
+            rows.push(DuplicateRow {
+                kind: DuplicateRowKind::More,
+                text: format!("and {} more files", group.total - shown),
+            });
+        }
+    }
+    rows
+}
+
 /// The one definition of a duplicate group, shared by `groups` and `totals`.
 const DUP_GROUP: &str = "WHERE missing = 0 AND hash IS NOT NULL AND size > 0\n         GROUP BY hash HAVING n > 1";
 
 /// Groups of two or more live files with the same bytes, largest first.
 /// `limit` caps the number of groups; each group lists up to 50 files.
 pub fn groups(conn: &Connection, limit: usize) -> Result<Vec<DuplicateGroup>> {
+    groups_with(conn, limit, 50)
+}
+
+/// Like `groups`, but each group keeps at most `files_per_group` paths.
+/// The app asks for 8 paths per group over up to 10,000 groups and draws the
+/// flat rows through a virtual list.
+pub fn groups_with(
+    conn: &Connection,
+    limit: usize,
+    files_per_group: usize,
+) -> Result<Vec<DuplicateGroup>> {
+    let per_group = files_per_group.max(1);
     let sql = format!(
         "SELECT hash, size, COUNT(*) AS n FROM files {DUP_GROUP}
          ORDER BY size DESC, n DESC, hash ASC
@@ -48,11 +104,19 @@ pub fn groups(conn: &Connection, limit: usize) -> Result<Vec<DuplicateGroup>> {
         return Ok(Vec::new());
     }
     // One query reads the files for all groups on the page, not one query
-    // per group. Each group keeps its 50 most recent files.
+    // per group. A window number keeps only the newest paths per group so a
+    // group with hundreds of copies does not flood the app view.
     let marks = vec!["?"; heads.len()].join(",");
     let sql = format!(
-        "SELECT hash, id, path, last_seen FROM files
-         WHERE missing = 0 AND hash IN ({marks})
+        "SELECT hash, id, path, last_seen FROM (
+             SELECT hash, id, path, last_seen,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY hash ORDER BY last_seen DESC, id DESC
+                    ) AS rn
+               FROM files
+              WHERE missing = 0 AND hash IN ({marks})
+         )
+         WHERE rn <= {per_group}
          ORDER BY hash, last_seen DESC, id DESC"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -73,7 +137,7 @@ pub fn groups(conn: &Connection, limit: usize) -> Result<Vec<DuplicateGroup>> {
     for row in rows {
         let (hash, file) = row?;
         let list = by_hash.entry(hash).or_default();
-        if list.len() < 50 {
+        if list.len() < per_group {
             list.push(file);
         }
     }

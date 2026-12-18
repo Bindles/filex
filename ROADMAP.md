@@ -21,7 +21,7 @@ Where the code stands today, so the plan starts from the truth:
 | Schema, file identity, scan, projects, sessions, rank, wake, snapshots, inbox, timeline, ledger | built |
 | CLI `filexd` | built: 37 commands, including scan [--mft], check, catchup, today, rescue, wake --history, clock, pause, points, undo, palette, apps, collections, duplicates, crash-note, update, export, import, setup, crash-probe |
 | GPUI window | built: six screens, resizable sidebar, palette, pull-to-Inbox; cold start 292–300 ms on the 100,000-file bench index and 295–301 ms empty (16 Dec startup profile; 199–272 ms quiet in W4) |
-| Tests | 130, all pass: 115 core, 6 gpui-panes, 3 app, 1 crash test, 5 CLI error-path tests |
+| Tests | 131, all pass: 115 core, 6 gpui-panes, 4 app, 1 crash test, 5 CLI error-path tests |
 | Live watcher | built: `filexd watch`, journal into rows and ledger; 0 lost in 4,000-file bench |
 | Open events and real session length | built (W10): foreground window watcher, 15 s tick; estimated length marked as estimated |
 | Tray, global hotkey, single instance | built: tray icon Open, Pause, Resume, Quit; Ctrl+Shift+Space, Ctrl+Shift+P, Ctrl+Shift+R; one instance |
@@ -33,9 +33,9 @@ Where the code stands today, so the plan starts from the truth:
 | Catch-up after downtime | built: four named paths (forward, wrapped, recreated, long absence) and a nightly disk-versus-index report that fixes nothing |
 | Scheduler for hourly and nightly jobs | built (W5 thread, W10–W12 jobs): rank hourly, Wake weekly, nightly check and prune, below normal priority |
 | Speed guard | built: `make`, `scan`, `scan --mft`, `search`, `watch`, `timeline`, `rank`, `gate` — 12 checks, 0 failed on 16 Dec 2026; three clean morning runs on 18 Dec pass 12 of 12 (scan 3.77–3.85 s cold / 0.87–1.04 s warm, search p50 0.57–0.58 / p95 0.73–0.79 ms, timeline p95 0.184–0.194 ms, watch 1.2–1.3 ms, binary 10.26 MB); three loaded final-build runs also pass 12 of 12 (scan 4.37–10.21 s cold / 1.57–2.03 s warm, search p50 0.57–1.10 / p95 0.64–2.00 ms, timeline p95 0.321–1.605 ms, watch 2.1–3.1 ms, binary 10.28 MB) |
-| Scale tools | 1,000,000 files / 20,000 projects re-run 16 Dec with the new scanner: cold 74.1–75.4 s (1.2–1.3 min), warm 14.7–16.7 s over two runs (before the speed pass: 553.4 s cold, 142.2 s warm); 1,000,000 added, 0 missing; see PERF.md for the scale comparison; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts; 100,000 files scan 4.36–4.53 s cold and 0.96–0.97 s warm over the latest three clean release gate runs on 16 Dec on the rank build (nineteen runs total; three on this build under outside load 9.13–28.82 s / 2.91–8.61 s; earlier runs 3.78–15.26 s cold); 1M search, rank and app run 16 Dec: after the bounded walk and match-list path, search p50 0.58 ms / p95 0.84 ms on the 500-query word set and 30-query p95 0.72 ms meet the 100k budgets (first A/B: 0.56 / 0.73 ms and 0.92 ms; before: 98.23 / 179.94 ms and 49.22 ms; earlier slower session 97.73 / 292.18 ms and 59.48 ms); edge queries at 1M range 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831 ms; earlier 34,064 ms; 100k rank 489–504 ms against 622.6–662.7 ms old in final three pairs); app cold 400–427 ms, warm 267–281 ms, working set 81–112 MB after the Today Alive cap cut it from 746–763 MB (app numbers from the Today-cap build); 18 Dec update: rebuilt 1M index on the final build — scan 87.67 s cold / 15.21 s warm, search p50 0.59–0.60 / p95 0.70–0.71 ms, 30-query p95 0.83 ms, rank 4,272.9 ms for 1,020,000 rows, edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms), Timeline 200 pages of 200 rows over 1M events p95 1.671 ms with 0 duplicates; app cold start 199–218 ms (meets 300 ms), warm open 183–185 ms (misses 100 / 40 ms), window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over), Today load 22 ms (was 55 ms), 125 tests pass; 18 Dec follow-up: cached live file count, project score cache with `projects_today`/`projects_alive` indexes, and overlapped warm read — fresh 1M index on the final build under 2–2.8x outside load: scan 188.21 s cold / 29.97 s warm (morning prior build 68.46 / 14.79 s), search p50 0.60 / p95 0.69 ms, 30-query 30 of 30 with p95 0.66 ms, rank 8,254.1 ms (4,275.9 ms in the morning), Timeline p95 1.672 ms with 0 duplicates; app load 2–5 ms (was 33–40), Today read 2–9 ms (was 16–27), warm open still misses (morning probes 117–296 ms; same-state A/B old 380–384 → new 256–284 ms; loaded final probes 263–388 ms plus one 1,262 ms stall), window memory 67.5–84.8 MB in the final six probes (0 of 12 over 90; earlier same-build probes 90.2–94.9 MB), cold 162–234 ms earlier and 199–442 ms in the loaded final six (two over 300); three loaded gates pass 12 of 12, binary 10.28 MB, 129 tests pass; 18 Dec search streaming follow-up cut flint_cloud from 14.89 to 6.73 ms median on a paired synthetic 1M-row A/B and 3.88 ms on the final 100k gate; unchanged sparse/zero/non-ASCII edges stayed within run-to-run noise (full-corpus 1M search not re-run); 18 Dec folder picker follow-up adds the native picker to Welcome and Ctrl+K add-root, 130 tests pass, final 100k gate 12 of 12, binary 10.29 MB; see PERF.md |
+| Scale tools | 1,000,000 files / 20,000 projects re-run 16 Dec with the new scanner: cold 74.1–75.4 s (1.2–1.3 min), warm 14.7–16.7 s over two runs (before the speed pass: 553.4 s cold, 142.2 s warm); 1,000,000 added, 0 missing; see PERF.md for the scale comparison; MFT fast path behind `scan --mft` (needs Administrator; denied on this account); crash test 10 kills / 10 clean restarts; 100,000 files scan 4.36–4.53 s cold and 0.96–0.97 s warm over the latest three clean release gate runs on 16 Dec on the rank build (nineteen runs total; three on this build under outside load 9.13–28.82 s / 2.91–8.61 s; earlier runs 3.78–15.26 s cold); 1M search, rank and app run 16 Dec: after the bounded walk and match-list path, search p50 0.58 ms / p95 0.84 ms on the 500-query word set and 30-query p95 0.72 ms meet the 100k budgets (first A/B: 0.56 / 0.73 ms and 0.92 ms; before: 98.23 / 179.94 ms and 49.22 ms; earlier slower session 97.73 / 292.18 ms and 59.48 ms); edge queries at 1M range 0.19–18.72 ms except an underscore phrase of two common words at 51.46 ms (4,124 matches, over 50 ms); rank 10,040 ms in the A/B (final-build reruns 19,097 / 11,697 ms; before 23,831 ms; earlier 34,064 ms; 100k rank 489–504 ms against 622.6–662.7 ms old in final three pairs); app cold 400–427 ms, warm 267–281 ms, working set 81–112 MB after the Today Alive cap cut it from 746–763 MB (app numbers from the Today-cap build); 18 Dec update: rebuilt 1M index on the final build — scan 87.67 s cold / 15.21 s warm, search p50 0.59–0.60 / p95 0.70–0.71 ms, 30-query p95 0.83 ms, rank 4,272.9 ms for 1,020,000 rows, edge `flint_cloud` 37.16–37.58 ms (one loaded run 68.51 ms), Timeline 200 pages of 200 rows over 1M events p95 1.671 ms with 0 duplicates; app cold start 199–218 ms (meets 300 ms), warm open 183–185 ms (misses 100 / 40 ms), window memory 79.9–101.6 MB (misses 90 MB; 3 of 6 readings over), Today load 22 ms (was 55 ms), 125 tests pass; 18 Dec follow-up: cached live file count, project score cache with `projects_today`/`projects_alive` indexes, and overlapped warm read — fresh 1M index on the final build under 2–2.8x outside load: scan 188.21 s cold / 29.97 s warm (morning prior build 68.46 / 14.79 s), search p50 0.60 / p95 0.69 ms, 30-query 30 of 30 with p95 0.66 ms, rank 8,254.1 ms (4,275.9 ms in the morning), Timeline p95 1.672 ms with 0 duplicates; app load 2–5 ms (was 33–40), Today read 2–9 ms (was 16–27), warm open still misses (morning probes 117–296 ms; same-state A/B old 380–384 → new 256–284 ms; loaded final probes 263–388 ms plus one 1,262 ms stall), window memory 67.5–84.8 MB in the final six probes (0 of 12 over 90; earlier same-build probes 90.2–94.9 MB), cold 162–234 ms earlier and 199–442 ms in the loaded final six (two over 300); three loaded gates pass 12 of 12, binary 10.28 MB, 129 tests pass; 18 Dec search streaming follow-up cut flint_cloud from 14.89 to 6.73 ms median on a paired synthetic 1M-row A/B and 3.88 ms on the final 100k gate; unchanged sparse/zero/non-ASCII edges stayed within run-to-run noise (full-corpus 1M search not re-run); 18 Dec folder picker follow-up adds the native picker to Welcome and Ctrl+K add-root, 130 tests pass then, final 100k gate 12 of 12, binary 10.29 MB; 18 Dec duplicate view follow-up adds a SQL window path cap and a virtual list of up to 10,000 groups × 8 paths, 131 tests pass, 10,000 groups / 30,000 files / 40,000 flat rows load in 95.57–106.18 ms headless (shared row builder), final gate 12 of 12, binary 10.29 MB (60 fps scrolling not measured); see PERF.md |
 | Snapshots budget and restore preview | built early (W13): 2% of the volume capped at 20 GB, oldest-first prune, 7-day keep, `no_copy` ledger line, restore preview, nightly prune on the clock; tested with a tiny budget, not on a full disk |
-| Apps, collections, duplicates | built (W14–W15): `apps` table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; live collections and duplicate groups in core, CLI and app palette overlays (Collections, Duplicates); the duplicate view is capped at 50 groups × 8 paths, and 10,000 rows at 60 fps is not measured |
+| Apps, collections, duplicates | built (W14–W15): `apps` table fed by the foreground watcher, unused apps become Wake cards, Today Apps band; live collections and duplicate groups in core, CLI and app palette overlays (Collections, Duplicates); the duplicate view shows up to 10,000 groups × 8 paths in a virtual list; 10,000 groups / 30,000 files / 40,000 flat rows load in 95.57–106.18 ms headless (shared row builder), and 60 fps scrolling is not measured |
 | First-run, crash note, update check, backup | built (W16–W17, W23): Welcome panel with the native folder picker and `filexd setup`; local crash note with Copy button; opt-in manifest check with SHA-256 and Authenticode, no network; `export` / `import` one-file backup; error paths covered by 13 tests and a headless app run (locked, read-only, simulated full and corrupt index, missing folder and volume; a real full disk and a real network share were not run); MSI source present, not built or signed |
 | Search why, writer confidence, keys sheet, About speed | built (W18, W20–W21, W26): `rank::explain` line on every hit; majority writer and confidence in the project view; `?` keys sheet; About speed panel; 30-query synthetic set passes 30 of 30 (p95 0.83 ms at 1M) |
 | Timeline | built (W7): keyset pages, 0.184–0.194 ms p95 for 200-event pages over 100,000 events in the morning clean gates on 18 Dec, 0.321–1.605 ms p95 in the three loaded final-build gates; 1.672 ms p95 for 200 pages of 200 rows over 1,000,000 events, 0 duplicates; the app uses 400-event pages; scroll frames not measured |
@@ -311,8 +311,8 @@ Built early with W11–W12.
 #### W15 — 22–28 Mar · 18 H · collections and duplicates — in progress
 - [x] Saved collections: a named, live set of files. Never a copy. `collections` table, `collections::add/list/resolve/remove`, `filexd collections add|show|remove`; the query runs on every open. (8 H)
 - [x] Duplicates by content hash, shown and never merged automatically. `duplicates::groups/totals` over `files.hash`; `filexd duplicates [n]`. (8 H)
-- [ ] 10,000 duplicates in one view, 60 fps. Partly built: palette action Duplicates opens a view capped at 50 groups with 8 paths per group and totals in the footer. A full 10,000-row list is not shown, and 60 fps is not measured. (2 H)
-- Check: the duplicate view holds the scroll budget on 10,000 rows **not measured** (the view is capped at 50 groups × 8 paths; core queries are tested on 62 files).
+- [ ] 10,000 duplicates in one view, 60 fps. Partly built 18 Dec: palette action Duplicates opens a virtual list of up to 10,000 groups × 8 paths with totals in the footer. A 10,000-group / 30,000-file / 40,000-flat-row load took 95.57 / 106.18 / 100.69 ms over three headless runs on the release bench (query plus shared row builder, before the list opens). 60 fps with a person scrolling is not measured. (2 H)
+- Check: the duplicate view holds the scroll budget on 10,000 rows **not measured**; the data load is measured and the list is virtualized, but frame time with a person scrolling is not.
 
 #### W16 — 29 Mar – 4 Apr · 20 H · install to first result — in progress
 - [ ] A signed `.msi`, per user, no admin, inside the binary budget. WiX v4 source in `installer/filex.wxs` and per-user `installer/install.ps1` / `uninstall.ps1`; the MSI was not built or signed here (no WiX toolchain, no certificate). (7 H)
@@ -463,7 +463,7 @@ The product is not "a fast file app". It is a promise: **if a thing goes away, F
 ## 10. 1.0 work queue and handoff — 16 December 2026
 
 This section is the starting point for the next person or agent. The code is
-feature-complete through W24, with 130 tests passing and three release gate
+feature-complete through W24, with 131 tests passing and three release gate
 runs on the final 18 Dec build passing 12 checks each under outside load
 (nineteen on 16 Dec also passed). The 1M index was rebuilt and re-measured on
 the final build on 18 Dec, including a follow-up pass that cached the live
@@ -477,7 +477,7 @@ read. What remains for 1.0 is evidence, packaging and two recorded app misses
   fallback watcher, catchup, snapshots, Wake, Rank, search, Inbox, Timeline,
   Projects, apps, collections, duplicates, export/import and error paths are
   built and tested. See the table at the top of this file and `README.md`.
-- `cargo test --workspace` passes 130 tests (115 core, 6 gpui-panes, 3 app,
+- `cargo test --workspace` passes 131 tests (115 core, 6 gpui-panes, 4 app,
   1 crash, 5 CLI).
 - `./target/release/filex-bench.exe gate` passes 12 of 12 checks on the 100k
   index; three gate runs on the final 18 Dec build under outside load: scan
@@ -603,8 +603,10 @@ read. What remains for 1.0 is evidence, packaging and two recorded app misses
   unit tests. Timeline page cost on 1M is measured with bench 200-row pages
   over scan events (p95 1.672 ms, 0 duplicates); scroll frames with a person
   scrolling are not.
-- 10,000 duplicate rows at 60 fps, scroll frames with a person scrolling, and
-  the duplicate view cap (50 groups × 8 paths) are not measured.
+- 60 fps with a person scrolling duplicates and scroll frames in Timeline are
+  not measured; the duplicate view now shows up to 10,000 groups × 8 paths in
+  a virtual list, and its 10,000-group / 30,000-file / 40,000-row data load
+  took 95.57–106.18 ms over three headless runs (shared row builder).
 - Snapshot budget on a real full disk, fallback watcher on a real network
   share, and a real network-share volume are not tested.
 - Public site and blog (`docs/`) update with each measured change; the latest
@@ -616,8 +618,18 @@ read. What remains for 1.0 is evidence, packaging and two recorded app misses
   palette and errors show one plain line. The picked folder goes through the
   same `remember_root` and background scan path as a typed path. One app unit
   test covers the pick result. The final 100k gate passes 12 of 12 and
-  `Filex.exe` is 10.29 MB (10,786,816 bytes). The native dialog itself was
+  `Filex.exe` is 10.29 MB (10,786,816 bytes then). The native dialog itself was
   not opened on the desktop during this pass; no Filex window was launched.
+- **Duplicate view up to 10,000 groups (done 18 Dec).**
+  `duplicates::groups_with(conn, limit, files_per_group)` caps paths per group
+  with a SQL window number; `groups` keeps its 50-path default. The app asks
+  for 10,000 groups × 8 paths, flattens to `Rc` rows and draws only the visible
+  rows with `uniform_list`. On the release bench with 10,000 groups / 30,000
+  files / 40,000 flat rows, three runs took 95.57 / 106.18 / 100.69 ms for the
+  query plus the shared row builder (text formatting and flatten). The final
+  gate passes 12 of 12; `Filex.exe` is 10.29 MB (10,791,424 bytes) and 131
+  tests pass. Frame time with a person scrolling is not measured; no Filex
+  window was opened.
 - The app journal watcher follows the system drive; another NTFS volume uses
   `filexd watch --volume`.
 
