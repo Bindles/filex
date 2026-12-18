@@ -168,6 +168,6 @@ idle_percent = 0.1
 during_copy_percent = 1.0
 
 [build]
-# 18 Dec 2026 final build: Filex.exe 10,781,696 bytes = 10.28 MB after the search streaming
-# follow-up (10,781,184 bytes before it); budget 12 MB.
+# 18 Dec 2026 final build: Filex.exe 10,786,816 bytes = 10.29 MB after the folder picker
+# (10,781,696 bytes before it); budget 12 MB.
 binary_mb = 12

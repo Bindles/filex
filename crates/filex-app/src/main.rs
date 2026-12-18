@@ -24,8 +24,8 @@ use filex_core::{
 };
 use gpui::{
     div, prelude::*, px, rgb, rgba, size, uniform_list, AnyElement, App, Bounds, Context, Entity,
-    FontWeight, GraphicalEnvironment, Keystroke, QuitMode, SharedString, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, WindowingRequest,
+    FontWeight, GraphicalEnvironment, Keystroke, PathPromptOptions, QuitMode, SharedString,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, WindowingRequest,
 };
 use gpui_panes::{Pane, MOTION_MS};
 use gpui_platform::application;
@@ -343,6 +343,7 @@ struct Filex {
     paused: Option<SharedString>,
     resume: Option<PointView>,
     palette: Option<PaletteState>,
+    picking_folder: bool,
 
     // W7: the resizable sidebar and the Timeline.
     pane: Pane,
@@ -499,6 +500,11 @@ fn index_error(error: &anyhow::Error) -> String {
 /// The Welcome screen is only for a working, empty index.
 fn welcome_shown(roots_empty: bool, total: i64, db_error: Option<&SharedString>) -> bool {
     roots_empty && total == 0 && db_error.is_none()
+}
+
+/// The folder picker asks for one folder; use the first path if it returns one.
+fn picked_folder(paths: Option<Vec<std::path::PathBuf>>) -> Option<std::path::PathBuf> {
+    paths.and_then(|paths| paths.into_iter().next())
 }
 
 /// One row read over an open connection. LIMIT keeps the view small and the
@@ -1395,11 +1401,55 @@ impl Filex {
         self.refresh_palette(cx);
     }
 
-    fn open_add_root(&mut self, cx: &mut Context<Self>) {
-        let mut p = PaletteState::new();
-        p.add_root = true;
-        self.palette = Some(p);
-        cx.notify();
+    /// Show one folder error in the status line, and in the palette when it is open.
+    fn set_folder_error(&mut self, message: String) {
+        if let Some(p) = self.palette.as_mut() {
+            p.error = Some(SharedString::from(message.clone()));
+        }
+        self.status = Some(SharedString::from(message));
+    }
+
+    /// Open the native folder picker for one folder to watch.
+    fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        if self.picking_folder {
+            return;
+        }
+        self.picking_folder = true;
+        println!("folder_picker_open");
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Watch this folder")),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = receiver.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picking_folder = false;
+                match picked {
+                    Ok(Ok(paths)) => {
+                        if let Some(path) = picked_folder(paths) {
+                            println!("folder_picker_chosen={}", path.display());
+                            this.palette = None;
+                            this.add_root_path(path, cx);
+                        } else {
+                            println!("folder_picker_cancelled");
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        let message = format!(
+                            "Cannot open the folder picker: {}",
+                            one_line_error(&error.to_string())
+                        );
+                        println!("folder_picker_error={message}");
+                        this.set_folder_error(message);
+                    }
+                    Err(_) => println!("folder_picker_closed"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh_palette(&mut self, cx: &mut Context<Self>) {
@@ -1703,11 +1753,14 @@ impl Filex {
             cx.notify();
             return;
         }
-        let path = std::path::PathBuf::from(&text);
+        self.add_root_path(std::path::PathBuf::from(text), cx);
+    }
+
+    /// Add one folder from a typed path or the native picker.
+    fn add_root_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let text = path.display().to_string();
         if !path.is_dir() {
-            if let Some(p) = self.palette.as_mut() {
-                p.error = Some(SharedString::from(format!("Folder not found: {text}")));
-            }
+            self.set_folder_error(format!("Folder not found: {text}"));
             cx.notify();
             return;
         }
@@ -1741,11 +1794,11 @@ impl Filex {
                 self.refresh_today();
             }
             Some(Err(error)) => {
-                if let Some(p) = self.palette.as_mut() {
-                    p.error = Some(SharedString::from(format!("Cannot add folder: {error}")));
-                }
+                self.set_folder_error(format!("Cannot add folder: {error}"));
             }
-            None => {}
+            None => {
+                self.set_folder_error("Cannot add folder: the index is not open.".to_string());
+            }
         }
         cx.notify();
     }
@@ -1865,6 +1918,12 @@ impl Filex {
                         self.activate_item(selected, cx);
                     }
                 }
+                "tab" => {
+                    let add_root = self.palette.as_ref().map(|p| p.add_root).unwrap_or(false);
+                    if add_root {
+                        self.pick_folder(cx);
+                    }
+                }
                 "backspace" => {
                     if let Some(p) = self.palette.as_mut() {
                         p.input.pop();
@@ -1958,7 +2017,7 @@ impl Filex {
 
     fn render_palette(&self, p: &PaletteState, cx: &mut Context<Self>) -> impl IntoElement {
         let placeholder = if p.add_root {
-            "Type a folder path and press Enter"
+            "Type a folder path and press Enter, or press Tab to browse"
         } else {
             "Search files, projects, notes, actions..."
         };
@@ -2178,7 +2237,11 @@ impl Filex {
                     .py_3()
                     .text_xs()
                     .text_color(rgb(0x7a7a88))
-                    .child("No results. Type a word, or press Escape."),
+                    .child(if p.add_root {
+                        "Type a folder path and press Enter. Press Tab to browse, or Escape to close."
+                    } else {
+                        "No results. Type a word, or press Escape."
+                    }),
             );
         } else {
             panel = panel.child(
@@ -2538,11 +2601,15 @@ impl Filex {
                         .bg(rgb(ORANGE))
                         .text_sm()
                         .text_color(rgb(0x14141a))
-                        .child("Choose a folder...")
+                        .child(if self.picking_folder {
+                            "Choosing a folder..."
+                        } else {
+                            "Choose a folder..."
+                        })
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
-                                this.open_add_root(cx);
+                                this.pick_folder(cx);
                             }),
                         ),
                 )
@@ -2553,7 +2620,7 @@ impl Filex {
                     div()
                         .text_xs()
                         .text_color(rgb(0x7a7a88))
-                        .child("From the command line: filexd setup <folder>"),
+                        .child("Ctrl+K, Add watched folder adds another. CLI: filexd setup <folder>"),
                 );
             return block.into_any_element();
         }
@@ -3913,6 +3980,7 @@ const KEYS: &[(&str, &str)] = &[
     ("1-6", "Today, Timeline, Projects, Search, Rescue, Inbox"),
     ("?", "This keys sheet"),
     ("F8", "More search results"),
+    ("Tab", "Browse for a folder when adding a root"),
     ("Esc", "Close a panel or overlay"),
 ];
 
@@ -4410,6 +4478,7 @@ fn open_window(
                 paused: None,
                 resume: None,
                 palette: None,
+                picking_folder: false,
                 pane,
                 pane_path,
                 pane_shown,
@@ -4630,7 +4699,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{index_error, welcome_shown};
+    use super::{index_error, picked_folder, welcome_shown};
+    use std::path::PathBuf;
 
     #[test]
     fn an_index_error_is_one_plain_line_and_hides_the_welcome_screen() {
@@ -4645,5 +4715,13 @@ mod tests {
         assert!(welcome_shown(true, 0, None));
         assert!(!welcome_shown(false, 0, None));
         assert!(!welcome_shown(true, 3, None));
+    }
+
+    #[test]
+    fn a_folder_pick_uses_the_first_selected_folder() {
+        assert_eq!(picked_folder(None), None);
+        assert_eq!(picked_folder(Some(Vec::new())), None);
+        let paths = vec![PathBuf::from("C:/work"), PathBuf::from("C:/other")];
+        assert_eq!(picked_folder(Some(paths)), Some(PathBuf::from("C:/work")));
     }
 }
